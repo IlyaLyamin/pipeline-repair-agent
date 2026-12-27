@@ -1,0 +1,14 @@
+# Порядок шагов. Имя шага = имя файла в pipeline/.
+steps:
+  - name: load_sources
+    inputs: []
+    outputs: [raw_orders, raw_items, raw_products, raw_categories]
+  - name: stg_orders
+    inputs: [raw_orders]
+    outputs: [stg_orders]
+  - name: stg_items
+    inputs: [raw_items]
+    outputs: [stg_items]
+  - name: mart_daily_category_revenue
+    inputs: [stg_orders, stg_items, raw_products, raw_categories]
+    outputs: [mart_daily_category_revenue]
