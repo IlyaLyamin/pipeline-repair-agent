@@ -1,5 +1,7 @@
 .venv/
 .env
-data/raw/
-runs/
 __pycache__/
+data/raw/*
+!data/raw/.gitkeep
+runs/*
+!runs/.gitkeep
