@@ -1,0 +1,14 @@
+duckdb
+pandas
+pyarrow
+pyyaml
+pydantic>=2
+ollama
+openai
+python-dotenv
+pytest
+ruff
+scipy
+statsmodels
+matplotlib
+kaggle
