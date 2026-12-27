@@ -5,3 +5,6 @@ data/raw/*
 !data/raw/.gitkeep
 runs/*
 !runs/.gitkeep
+# Инциденты генерируются заново, test-поломки не публикуем до конца эксперимента.
+chaos/incidents/
+chaos/catalog_test.yaml
