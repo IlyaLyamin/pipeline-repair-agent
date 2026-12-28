@@ -1,0 +1,7 @@
+{
+  "model": "qwen2.5-coder:7b",
+  "num_ctx": 8192,
+  "model_bytes": 5133943438,
+  "model_vram_bytes": 5133943438,
+  "gpu": "NVIDIA L40S, 46068 MiB"
+}

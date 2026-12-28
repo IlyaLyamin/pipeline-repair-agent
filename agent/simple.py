@@ -1,158 +1,335 @@
-"""Простейший агент: один промпт на попытку, без триажа и без контекста.
+"""Простой агент: запасной вариант и точка сравнения для основного агента.
 
-Это базовая линия A0 для experiments/run_eval.py. Требуемый интерфейс:
-`solve(incident, run_dir, model)` и `NUM_CTX`. Метрики пишутся по docs/METRICS_LOG.md.
+Один запрос к модели на попытку: она сразу называет причину и предлагает патч.
+Патч проверяет Verifier. Если проверка не прошла, модель пробует ещё раз, всего до
+MAX_ITERATIONS раз. Сама модель ничего не помнит, поэтому в каждый новый запрос кладём память:
+все прошлые правки по этой поломке и к чему они привели. Повтор прошлого патча не проверяем.
+Логи пишутся в формате docs/METRICS_LOG.md, переписка с моделью в dialogs/<поломка>.md.
 """
 
 import json
 import time
+from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
-from agent.llm import NUM_CTX as DEFAULT_NUM_CTX
-from agent.llm import JsonLLM, split_tokens
-from agent.memory import MAX_ATTEMPTS, Attempt, describe_attempts, find_repeat
-from agent.schemas import Patch, VerifierReport
+import ollama
+from pydantic import BaseModel, Field, ValidationError
 
-NUM_CTX = DEFAULT_NUM_CTX
-# split_tokens упомянут в docs/METRICS_LOG.md как часть этого модуля.
-__all__ = ["MAX_ATTEMPTS", "NUM_CTX", "Attempt", "describe_attempts", "find_repeat", "solve", "split_tokens"]
+from agent.schemas import Category, Edit, Patch, VerifierReport
+from profiler.schema_diff import find_schema_changes
+from sandbox.policy import PROTECTED
+from sandbox.verifier import verify
 
-RULES = """Ты чинишь сломанный пайплайн обработки данных.
-Верни JSON с полями edits и rationale.
-edits: от 1 до 5 правок, каждая с полями file, search, replace.
-file: путь от корня пайплайна, например pipeline/stg_items.py.
-search: дословный фрагмент текущего файла вместе с отступами, он должен встречаться ровно один раз.
-replace: чем заменить. Пустая строка значит удалить фрагмент.
-Шаги пайплайна написаны на SQL внутри con.execute, поэтому правь SQL, а не pandas.
-Меняй только код шага. Данные не чини: если испортился источник, научи шаг понимать новый формат.
-Файл pipeline/load_sources.py менять нельзя.
-"""
+MAX_ITERATIONS = 5
+NUM_CTX = 8192
+MAX_OUTPUT_TOKENS = 800
+TIMEOUT = 300  # секунд на один запрос к модели
 
+SYSTEM = """You repair a broken data pipeline: Python steps that run DuckDB SQL.
+Find the root cause and fix the code. The source CSV files cannot be changed.
 
-def read_code(incident: Path) -> str:
-    """Код всех шагов пайплайна из сломанной копии, с заголовками файлов."""
-    root = incident / "broken" / "pipeline"
-    chunks = []
-    for path in sorted(root.glob("*.py")):
-        chunks.append(f"=== pipeline/{path.name} ===\n{path.read_text(encoding='utf-8')}")
-    return "\n\n".join(chunks)
+Answer with JSON:
+- reason: one short sentence, the root cause.
+- category: schema_drift, type_format, nulls, join_fanout, filter_time, silent_logic or unrecoverable.
+- can_fix: false only if the needed data is lost and no code change can bring it back.
+- edits: replacements in the code. Empty list if can_fix is false.
 
-
-def build_messages(incident: Path, attempts: list[Attempt]) -> tuple[list[dict], dict[str, str]]:
-    """Промпт и его части: части нужны для context_tokens в метриках."""
-    log_path = incident / "run.log"
-    log = log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else ""
-    report_path = incident / "report.json"
-    report_text = ""
-    if report_path.exists():
-        report = json.loads(report_path.read_text(encoding="utf-8"))
-        report_text = json.dumps(
-            {
-                "failed_stage": report.get("failed_stage"),
-                "error_excerpt": (report.get("error_excerpt") or "")[:1500],
-                "anomalies": report.get("anomalies") or [],
-            },
-            ensure_ascii=False,
-        )
-    memory = describe_attempts(attempts)
-    parts = {"rules": RULES, "log": log, "report": report_text, "code": read_code(incident), "memory": memory}
-    content = "\n\n".join(
-        [
-            RULES,
-            *(["Лог падения:\n" + log] if log else []),
-            *(["Отчёт проверки:\n" + report_text] if report_text else []),
-            *(["Память:\n" + memory] if memory else []),
-            "Код пайплайна:\n" + parts["code"],
-        ]
-    )
-    return [{"role": "user", "content": content}], parts
+Rules for edits:
+- file: a path from the prompt, for example pipeline/stg_items.py.
+- search: a fragment copied exactly from that file. It must occur in the file exactly once,
+  so copy a whole expression or line, not a single word.
+- replace: the new text for this fragment. It must differ from search.
+- Keep output column names and types the same: later steps depend on them.
+- Never invent values for lost data. Set can_fix to false instead."""
 
 
-def solve(
-    incident: Path,
-    run_dir: Path,
-    model: str,
-    llm: JsonLLM | None = None,
-    verify_fn=None,
-) -> dict:
-    """Починить одну поломку и дописать строку в incidents.jsonl. Возвращает эту строку."""
-    incident, run_dir = Path(incident), Path(run_dir)
-    # Импорт внутри функции: тестам с подменённой проверкой duckdb не нужен.
-    verify_fn = verify_fn or _default_verify()
-    llm = llm or JsonLLM(run_dir, run_dir.name, model=model)
+class Answer(BaseModel):
+    """Ответ модели. По этой схеме Ollama ограничивает генерацию."""
 
-    (run_dir / "dialogs").mkdir(parents=True, exist_ok=True)
-    started = time.perf_counter()
+    reason: str
+    category: Category
+    can_fix: bool
+    edits: list[Edit] = Field(max_length=5)
+
+
+@dataclass
+class Attempt:
+    """Одна неудачная попытка: что модель предложила и к чему это привело."""
+
+    edits: list[Edit]
+    result: str  # полный текст ошибки
+    brief: str  # только главное из ошибки
+    repeat_of: int | None = None  # номер попытки, где этот патч уже был
+
+
+def solve(incident: Path, run_dir: Path, model: str) -> None:
+    """Починить одну поломку и дописать строки в llm_calls.jsonl и incidents.jsonl."""
+    start = time.perf_counter()
+    task = describe(incident)
+    dialog = run_dir / "dialogs" / f"{incident.name}.md"
+    dialog.parent.mkdir(exist_ok=True)
+    # Файл начинаем заново: после прерванного прогона в нём мог остаться старый текст.
+    dialog.write_text(f"# {incident.name}, {model}\n", encoding="utf-8")
+
+    attempts: list[Attempt] = []  # память, у каждой поломки своя
+    outcome, category, patch = "gave_up", None, None
+    reports: list[VerifierReport] = []
     verify_ms = 0.0
-    attempts: list[Attempt] = []
-    failed_stages: list[str | None] = []
-    stage_ms: list[dict[str, float]] = []
-    repeats = 0
-    outcome = "gave_up"
-    last_patch: Patch | None = None
-    messages: list[dict] = []
 
-    for iteration in range(1, MAX_ATTEMPTS + 1):
-        messages, parts = build_messages(incident, attempts)
-        patch, meta = llm.ask(
-            Patch,
-            messages,
-            incident_id=incident.name,
-            iteration=iteration,
-            stage="fix",
-            parts=parts,
-        )
-        if patch is None:
-            attempts.append(Attempt(patch=None, failed_stage="invalid_json", error=meta.get("text", "")))
+    for iteration in range(1, MAX_ITERATIONS + 1):
+        call = {
+            "run_id": run_dir.name,
+            "incident_id": incident.name,
+            "iteration": iteration,
+            "stage": "fix",
+            "model": model,
+            "num_ctx": NUM_CTX,
+        }
+        memory = [("memory", describe_attempts(attempts))] if attempts else []
+        write_request(dialog, iteration, task, memory)
+        text, answer, problem = ask(model, task + memory, call, run_dir)
+        write_text(dialog, "Модель ответила", text)
+        if answer is None or (answer.can_fix and not answer.edits):
+            problem = problem or "can_fix is true, but edits is empty."
+            attempts.append(Attempt([], problem, problem))
             continue
-        last_patch = patch
-        if find_repeat(attempts, patch):
-            repeats += 1
-            attempts.append(Attempt(patch=patch, failed_stage="repeat", error="такой патч уже был"))
+        category = answer.category
+        if not answer.can_fix:
+            outcome = "escalated"
+            break
+        patch = Patch(edits=answer.edits, rationale=answer.reason[:300])
+        earlier = find_repeat(attempts, answer.edits)
+        if earlier:
+            first = attempts[earlier - 1]
+            attempts.append(Attempt(answer.edits, first.result, first.brief, earlier))
             continue
-
-        before = time.perf_counter()
-        report: VerifierReport = verify_fn(incident, patch)
-        verify_ms += (time.perf_counter() - before) * 1000
-        failed_stages.append(report.failed_stage)
-        stage_ms.append(dict(report.stage_ms))
-        attempts.append(
-            Attempt(
-                patch=patch,
-                failed_stage=report.failed_stage,
-                error=report.error_excerpt,
-                anomalies=[anomaly.model_dump() for anomaly in report.anomalies],
-                stage_ms=dict(report.stage_ms),
-            )
-        )
+        verify_start = time.perf_counter()
+        report = verify(incident, patch)
+        verify_ms += (time.perf_counter() - verify_start) * 1000
+        reports.append(report)
         if report.visible_pass:
             outcome = "fixed"
             break
+        attempts.append(Attempt(answer.edits, describe_report(report), describe_briefly(report)))
 
-    (run_dir / "dialogs" / f"{incident.name}.md").write_text(
-        "\n\n---\n\n".join(message["content"] for message in messages), encoding="utf-8"
+    repeats = sum(attempt.repeat_of is not None for attempt in attempts)
+    append_line(
+        run_dir / "incidents.jsonl",
+        {
+            "run_id": run_dir.name,
+            "incident_id": incident.name,
+            "model": model,
+            "outcome": outcome,
+            "iterations": iteration,
+            "repeats": repeats,
+            "e2e_ms": (time.perf_counter() - start) * 1000,
+            "verify_ms": verify_ms,
+            "category": category,
+            "failed_stages": [report.failed_stage for report in reports],
+            "stage_ms": [report.stage_ms for report in reports],
+            "patch": patch.model_dump() if patch else None,
+        },
     )
-    record = {
-        "run_id": run_dir.name,
-        "incident_id": incident.name,
-        "model": llm.model if hasattr(llm, "model") else model,
-        "outcome": outcome,
-        "iterations": len(attempts),
-        "repeats": repeats,
-        "e2e_ms": round((time.perf_counter() - started) * 1000, 1),
-        "verify_ms": round(verify_ms, 1),
-        "stage_ms": stage_ms,
-        "category": None,  # в простом агенте диагноза нет
-        "failed_stages": failed_stages,
-        "patch": last_patch.model_dump() if last_patch else None,
+    write_text(dialog, "Итог", f"{outcome}, попыток: {iteration}, повторов: {repeats}")
+
+
+def describe(incident: Path) -> list[tuple[str, str]]:
+    """Всё, что модель узнаёт о поломке. Куски подписаны, чтобы посчитать их долю в контексте."""
+    report = VerifierReport.model_validate_json(
+        (incident / "report.json").read_text(encoding="utf-8")
+    )
+    parts = [("report", "# What is wrong"), *report_parts(report)]
+    changes = [
+        f"{c['table']}: missing {c['missing'] or 'none'}, new {c['added'] or 'none'}"
+        for c in find_schema_changes(incident / "data")
+    ]
+    title = "# Source columns compared with the last healthy run"
+    parts.append(("schema", "\n".join([title, *(changes or ["no changes"])])))
+    parts.append(("code", "# Code"))
+    broken = incident / "broken"
+    for path in sorted((broken / "pipeline").glob("*.py")):
+        file = path.relative_to(broken).as_posix()
+        if file not in PROTECTED:
+            code = path.read_text(encoding="utf-8")
+            parts.append(("code", f"## {file}\n```python\n{code}```"))
+    return parts
+
+
+def report_parts(report: VerifierReport) -> list[tuple[str, str]]:
+    """Отчёт проверки по кускам: report это этап и отклонения, log это текст ошибки."""
+    parts = [("report", f"Failed stage: {report.failed_stage}")]
+    parts += [("report", violation) for violation in report.policy_violations]
+    if report.error_excerpt:
+        parts.append(("log", report.error_excerpt))
+    for a in report.anomalies:
+        column = f".{a.column}" if a.column else ""
+        line = f"{a.table}{column} {a.metric}: normally about {a.baseline}, now {a.current}"
+        parts.append(("report", line))
+    return parts
+
+
+def describe_report(report: VerifierReport) -> str:
+    return "\n".join(text for _, text in report_parts(report))
+
+
+def describe_briefly(report: VerifierReport) -> str:
+    """То же, но от текста ошибки остаются две главные строки."""
+    lines = [line.strip() for line in report.error_excerpt.splitlines() if line.strip()]
+    key = [line for line in lines if "Error" in line] or lines
+    rest = [text for part, text in report_parts(report) if part != "log"]
+    return "\n".join([*rest, *key[-2:]])
+
+
+def find_repeat(attempts: list[Attempt], edits: list[Edit]) -> int | None:
+    """Номер попытки с точно такими же правками. Порядок правок не важен."""
+
+    def key(items: list[Edit]) -> set[tuple[str, str, str]]:
+        return {(e.file, e.search.strip(), e.replace.strip()) for e in items}
+
+    for number, attempt in enumerate(attempts, 1):
+        if attempt.edits and key(attempt.edits) == key(edits):
+            return number
+    return None
+
+
+def describe_attempts(attempts: list[Attempt]) -> str:
+    """Память для модели: все прошлые правки и их результат. Полная ошибка только у последней."""
+    lines = ["# Your earlier attempts. All of them failed, the code is back to its original state."]
+    for number, attempt in enumerate(attempts, 1):
+        lines.append(f"## Attempt {number}")
+        if attempt.repeat_of:
+            lines.append(f"The same patch as in attempt {attempt.repeat_of}, not checked again.")
+        else:
+            for edit in attempt.edits:
+                lines.append(f"In {edit.file} replaced:\n{edit.search}\nwith:\n{edit.replace}")
+        last = number == len(attempts)
+        lines.append("Result: " + (attempt.result if last else attempt.brief))
+    lines.append("\nSend a different, complete fix. Do not repeat any patch from this list.")
+    return "\n".join(lines)
+
+
+def ask(
+    model: str, parts: list[tuple[str, str]], call: dict, run_dir: Path
+) -> tuple[str, Answer | None, str]:
+    """Один запрос к модели с записью в лог. Возвращает текст, разобранный ответ и ошибку."""
+    messages = [
+        {"role": "system", "content": SYSTEM},
+        {"role": "user", "content": "\n".join(text for _, text in parts)},
+    ]
+    try:
+        text, numbers = timed_chat(model, messages)
+    except Exception as error:
+        append_line(run_dir / "llm_calls.jsonl", {**call, **NO_NUMBERS, "error": repr(error)})
+        raise
+    answer, problem = None, ""
+    try:
+        answer = Answer.model_validate_json(text)
+    except ValidationError as error:
+        details = [f"{e['loc']}: {e['msg']}" for e in error.errors()]
+        problem = "The answer does not match the format.\n" + "\n".join(details)
+    append_line(
+        run_dir / "llm_calls.jsonl",
+        {
+            **call,
+            **numbers,
+            "context_tokens": split_tokens(parts, numbers["prompt_tokens"]),
+            "valid_json": answer is not None,
+            "from_cache": False,
+            "error": None,
+        },
+    )
+    return text, answer, problem
+
+
+def split_tokens(parts: list[tuple[str, str]], total: int | None) -> dict[str, int] | None:
+    """Оценка: сколько токенов входа занял каждый кусок.
+
+    Ollama сообщает только общее число, поэтому делим его пропорционально длине текста.
+    """
+    if total is None:
+        return None
+    sizes = {"rules": len(SYSTEM), "log": 0, "report": 0, "schema": 0, "code": 0, "memory": 0}
+    for name, text in parts:
+        sizes[name] += len(text)
+    length = sum(sizes.values())
+    return {name: round(total * size / length) for name, size in sizes.items()}
+
+
+NO_NUMBERS = {
+    "ttft_ms": None,
+    "e2e_ms": None,
+    "load_ms": None,
+    "prompt_eval_ms": None,
+    "eval_ms": None,
+    "prompt_tokens": None,
+    "output_tokens": None,
+    "done_reason": None,
+    "context_tokens": None,
+    "valid_json": False,
+    "from_cache": False,
+}
+
+
+@lru_cache
+def can_think(model: str) -> bool:
+    return "thinking" in (ollama.show(model).capabilities or [])
+
+
+def timed_chat(model: str, messages: list[dict]) -> tuple[str, dict]:
+    """Запрос к Ollama с замером времени. Ответ читаем по кускам, чтобы поймать первый токен."""
+    client = ollama.Client(timeout=TIMEOUT)
+    # Рассуждения съели бы лимит MAX_OUTPUT_TOKENS, и ответа бы не было.
+    think = False if can_think(model) else None
+    start = time.perf_counter()
+    first = None
+    parts = []
+    for chunk in client.chat(
+        model=model,
+        messages=messages,
+        stream=True,
+        format=Answer.model_json_schema(),
+        think=think,
+        options={"temperature": 0, "num_ctx": NUM_CTX, "num_predict": MAX_OUTPUT_TOKENS},
+        keep_alive="30m",
+    ):
+        if first is None and chunk.message.content:
+            first = time.perf_counter()
+        parts.append(chunk.message.content or "")
+    end = time.perf_counter()
+    # Счётчики приходят только в последнем куске, время в наносекундах.
+    numbers = {
+        "ttft_ms": None if first is None else (first - start) * 1000,
+        "e2e_ms": (end - start) * 1000,
+        "load_ms": (chunk.load_duration or 0) / 1e6,
+        "prompt_eval_ms": (chunk.prompt_eval_duration or 0) / 1e6,
+        "eval_ms": (chunk.eval_duration or 0) / 1e6,
+        "prompt_tokens": chunk.prompt_eval_count,
+        "output_tokens": chunk.eval_count,
+        "done_reason": chunk.done_reason,
     }
-    with (run_dir / "incidents.jsonl").open("a", encoding="utf-8") as handle:
-        handle.write(json.dumps(record, ensure_ascii=False) + "\n")
-    return record
+    return "".join(parts), numbers
 
 
-def _default_verify():
-    """Настоящий верификатор участника A. Импортируется по требованию: нужен duckdb."""
-    from sandbox.verifier import verify
+def append_line(path: Path, record: dict) -> None:
+    with open(path, "a", encoding="utf-8") as file:
+        file.write(json.dumps(record, ensure_ascii=False) + "\n")
 
-    return verify
+
+def write_text(path: Path, title: str, text: str) -> None:
+    # Четыре кавычки: внутри запроса уже есть блоки кода с тремя.
+    with open(path, "a", encoding="utf-8") as file:
+        file.write(f"\n## {title}\n\n````text\n{text}\n````\n")
+
+
+def write_request(path: Path, iteration: int, task: list, memory: list) -> None:
+    """Записать запрос для чтения. Инструкция и поломка не меняются, их пишем один раз."""
+    with open(path, "a", encoding="utf-8") as file:
+        file.write(f"\n# Попытка {iteration}\n")
+        if iteration > 1:
+            file.write("\nИнструкция и описание поломки те же, что в попытке 1.\n")
+    if iteration == 1:
+        write_text(path, "Инструкция", SYSTEM)
+        write_text(path, "Описание поломки", "\n".join(text for _, text in task))
+    for _, text in memory:
+        write_text(path, "Память о прошлых попытках", text)
