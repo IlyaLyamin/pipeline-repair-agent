@@ -17,12 +17,12 @@
 | `agent/orchestrator.py` | цикл: до 5 попыток, до 2 диагнозов, повторы, эскалация |
 | `agent/memory.py` | память попыток и поиск повторов |
 | `agent/llm.py` | Ollama + `llm_calls.jsonl` по `docs/METRICS_LOG.md` |
-| `agent/simple.py` | базовая линия A0 для сравнения: один промпт на попытку, без триажа |
 | `agent/run.py` | запуск руками, без `run_eval.py` |
 | `agent/demo.py` | полный цикл без Ollama и без CSV |
-| `agent/tests/` | 109 тестов, 0,5 с, без модели и данных |
+| `agent/tests/` | 104 теста, 0,5 с, без модели и данных |
 
 `agent/schemas.py` не менялся: блок `Anomaly`/`VerifierReport` дословно.
+Базовая линия A0 — `agent/simple.py` в `main`.
 
 ## Подключение к прогону
 
@@ -38,7 +38,7 @@ python experiments/run_eval.py --agent agent.simple      --model qwen2.5-coder:3
 ## Как проверить за минуту, без данных и без модели
 
 ```bash
-python -m pytest agent/tests -q      # 109 passed
+python -m pytest agent/tests -q      # 104 passed
 python -m ruff check agent/          # All checks passed
 python -m agent.demo                 # outcome fixed, iterations 2
 ```
@@ -72,6 +72,9 @@ python experiments/metrics.py trial_3b --out runs/report_3b
   Поэтому `len(stage_ms) == len(failed_stages)` — это проверка, что повторы не попали в лог.
 - `verify_ms` замеряет агент вокруг `verify()`, `stage_ms` пишет верификатор.
 - `patch` заполняется всегда, когда он был: по нему считаются скрытые хеши.
+- рассуждения отключаются так же, как у A0: `think=False` моделям с возможностью
+  `thinking` (проверка `can_think` в `agent/llm.py`), иначе `None`. Условие
+  одинаковое для обоих агентов, иначе их нельзя сравнивать.
 
 ## Что агент намеренно не видит
 
@@ -81,11 +84,11 @@ python experiments/metrics.py trial_3b --out runs/report_3b
 
 ## Известные ограничения
 
-1. `profiler/schema_diff.py` написан, но нигде не вызывается, поэтому `inc_01`
-   (колонку переименовали) и `inc_26` (колонку удалили) для агента выглядят
-   одинаково, и новое имя колонки модель угадывает по тексту ошибки. Сама функция
-   `find_schema_changes()` читает `baseline/stats.json`, а этот файл агенту видеть
-   нельзя, поэтому в контексте есть только часть `schema` с форматом ответа.
+1. `inc_01` (колонку переименовали) и `inc_26` (колонку удалили) для агента
+   пока выглядят одинаково, и новое имя колонки модель угадывает по тексту ошибки.
+   A0 в `main` уже использует `find_schema_changes()`; нашему агенту нужен
+   согласованный способ получить этот список, не читая `baseline/stats.json`
+   самостоятельно: например, поле `schema_changes` в `report.json`.
 2. Самая дорогая часть входа — код шагов: файлы короткие и даются целиком.
    При `num_ctx=8192` это спокойно влезает, на 14b стоит смотреть на `done_reason`:
    `length` значит, что ответ обрезан по `num_predict`.

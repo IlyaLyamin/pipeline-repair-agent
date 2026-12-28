@@ -3,7 +3,7 @@
 import json
 
 from agent.fake_llm import FakeChat
-from agent.llm import JsonLLM
+from agent.llm import JsonLLM, can_think
 from agent.schemas import Diagnosis
 
 GOOD = json.dumps({
@@ -120,3 +120,27 @@ def test_cache_skips_model(tmp_path):
     # Из кэша числа не пишем: они были бы выдуманными.
     assert cached_line["prompt_tokens"] is None and cached_line["e2e_ms"] is None
     assert read_log(tmp_path)[1]["from_cache"] is True
+
+
+def test_can_think_detects_reasoning_model(monkeypatch):
+    import sys
+    import types
+
+    fake = types.SimpleNamespace(
+        show=lambda model: types.SimpleNamespace(capabilities=["completion", "thinking"])
+    )
+    monkeypatch.setitem(sys.modules, "ollama", fake)
+    can_think.cache_clear()
+    assert can_think("qwen4:32b") is True
+    can_think.cache_clear()
+
+
+def test_can_think_is_false_for_coder_model(monkeypatch):
+    import sys
+    import types
+
+    fake = types.SimpleNamespace(show=lambda model: types.SimpleNamespace(capabilities=["completion"]))
+    monkeypatch.setitem(sys.modules, "ollama", fake)
+    can_think.cache_clear()
+    assert can_think("qwen2.5-coder:3b") is False
+    can_think.cache_clear()

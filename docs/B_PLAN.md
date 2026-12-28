@@ -9,7 +9,6 @@
 | Разбор инцидента без LLM | `agent/triage.py` | регулярка A, шаг из `pipeline.yaml`, тихие поломки |
 | Подмена модели для тестов | `agent/fake_llm.py` | `schema` пятым аргументом |
 | Память попыток | `agent/memory.py` | все правки и итог, полный текст ошибки только у последней |
-| Базовая линия A0 | `agent/simple.py` | один промпт на попытку, без триажа |
 | Контекст | `agent/context.py` | пакет из триажа, отчёта, кода шагов и памяти |
 | Промпты | `agent/prompts/diagnose.md`, `fix.md` | примеры на SQL, запрет `load_sources.py` словами |
 | Диагноз | `agent/diagnostician.py` | grounding: файл и строки существуют, защищённый файл отклоняется |
@@ -18,7 +17,8 @@
 | Запуск руками | `agent/run.py` | `python -m agent.run --incidents inc_01 --run-id trial` |
 | Демо без модели | `agent/demo.py` | `python -m agent.demo` |
 
-Тесты: `python -m pytest agent/tests -q` → 109 passed (0,5 с, без Ollama и без данных).
+Тесты: `python -m pytest agent/tests -q` → 104 passed (0,5 с, без Ollama и без данных).
+Базовая линия A0 — `agent/simple.py` участника A, лежит в `main`.
 
 ## Как устроен цикл
 

@@ -9,6 +9,7 @@ import json
 import os
 import time
 from collections.abc import Callable
+from functools import lru_cache
 from pathlib import Path
 
 from pydantic import BaseModel, ValidationError
@@ -34,6 +35,14 @@ def _field(chunk: object, name: str) -> object:
     return getattr(chunk, name, None)
 
 
+@lru_cache
+def can_think(model: str) -> bool:
+    """Умеет ли модель рассуждать: у таких think=False, иначе рассуждения съедят ответ."""
+    import ollama
+
+    return "thinking" in (ollama.show(model).capabilities or [])
+
+
 def ollama_chat(
     model: str,
     messages: list[dict],
@@ -44,6 +53,7 @@ def ollama_chat(
     """Один потоковый вызов Ollama: стрим нужен, чтобы честно замерить ttft."""
     import ollama  # ленивый импорт: тесты и fake_llm работают без установленной Ollama
 
+    think = False if can_think(model) else None
     start = time.perf_counter()
     ttft = None
     parts: list[str] = []
@@ -52,6 +62,7 @@ def ollama_chat(
         model=model,
         messages=messages,
         format=schema or "json",
+        think=think,
         options={"temperature": 0, "num_ctx": num_ctx, "num_predict": num_predict},
         stream=True,
     ):
