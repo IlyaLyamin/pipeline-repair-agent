@@ -3,11 +3,15 @@
     python experiments/metrics.py trial_3b trial_7b --out runs/trial_report
 
 Прогоны берутся из папки runs/. В --out появятся metrics.md и графики PNG.
+С --experiment <имя> логи тоже копируются, и отчёт сравнивает все прогоны из этой папки:
+
+    python experiments/metrics.py remote_32b remote_7b --experiment 03_remote_gpu
 """
 
 import argparse
 import json
 import math
+import shutil
 import sys
 from pathlib import Path
 from statistics import mean, median
@@ -20,11 +24,12 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
+import yaml
 from scipy.stats import binomtest
 
 from chaos.generate import load_catalog
 
-COLORS = ["#257de0", "#f47230", "#00b894"]
+COLORS = ["#257de0", "#f47230", "#00b894", "#f2a600"]
 INK, MUTED, GRID = "#191919", "#666666", "#e4e4e4"
 VERDICTS = {  # итог поломки: (цвет, знак в клетке)
     "верно": ("#008a17", "✓ верно"),
@@ -46,6 +51,12 @@ PARTS = {  # из чего состоит контекст: поле в логе
 NO_DATA = "нет данных"
 
 
+def dev_ids() -> set[str]:
+    """Отладочные поломки. Остальные тестовые, их нельзя публиковать до конца эксперимента."""
+    text = (ROOT / "chaos" / "catalog.yaml").read_text(encoding="utf-8")
+    return {entry["id"] for entry in yaml.safe_load(text)}
+
+
 def read_lines(path: Path) -> list[dict]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
@@ -58,6 +69,11 @@ def wilson(successes: int, total: int, z: float = 1.96) -> tuple[float, float]:
     center = (p + z * z / (2 * total)) / (1 + z * z / total)
     margin = z * math.sqrt(p * (1 - p) / total + z * z / (4 * total**2)) / (1 + z * z / total)
     return max(0.0, center - margin), min(1.0, center + margin)
+
+
+def server_ms(call: dict) -> float:
+    """Сколько работал сам сервер: загрузка модели, чтение запроса и генерация."""
+    return sum(call[key] or 0 for key in ("load_ms", "prompt_eval_ms", "eval_ms"))
 
 
 def load_run(run_dir: Path, catalog: dict[str, dict]) -> dict:
@@ -89,6 +105,9 @@ def load_run(run_dir: Path, catalog: dict[str, dict]) -> dict:
     verify_ms = sum(i["verify_ms"] for i in finished)
     names = {i["incident_id"] for i in finished}
     llm_ms = sum(c["e2e_ms"] for c in done if c["incident_id"] in names)
+    # Время запроса, которое Ollama не считает своей работой: сеть и её мелкие расходы.
+    waits = {id(c): max(0.0, c["e2e_ms"] - server_ms(c)) for c in done}
+    wait_ms = sum(waits[id(c)] for c in done if c["incident_id"] in names)
     # Поля repeats и context_tokens появились вместе с памятью, в старых логах их нет.
     counted = [c for c in done if c.get("context_tokens")]
     return {
@@ -116,13 +135,15 @@ def load_run(run_dir: Path, catalog: dict[str, dict]) -> dict:
         "ttft": [c["ttft_ms"] / 1000 for c in done if c["ttft_ms"] is not None],
         "tpot": [c["eval_ms"] / c["output_tokens"] for c in done if c["output_tokens"]],
         "call": [c["e2e_ms"] / 1000 for c in done],
+        "wait": [waits[id(c)] / 1000 for c in done],
         "incident": [i["e2e_ms"] / 1000 for i in finished],
         "input": [c["prompt_tokens"] for c in done],
         "output": [c["output_tokens"] for c in done],
         "context": max((c["prompt_tokens"] + c["output_tokens"]) / c["num_ctx"] for c in done),
         "invalid": (sum(not c["valid_json"] for c in done), len(done)),
         "shares": {
-            "Модель": llm_ms / total_ms,
+            "Модель": (llm_ms - wait_ms) / total_ms,
+            "Сеть и накладные": wait_ms / total_ms,
             "Проверка патча": verify_ms / total_ms,
             "Остальное": max(0.0, 1 - (llm_ms + verify_ms) / total_ms),
         },
@@ -160,6 +181,10 @@ def table(runs: list[dict]) -> str:
             lambda r: f"{p(r['tpot'], 50, 0)} / {p(r['tpot'], 95, 0)}",
         ),
         ("Запрос к модели, с: p50 / p95", lambda r: f"{p(r['call'], 50)} / {p(r['call'], 95)}"),
+        (
+            "Сеть и накладные расходы (в том числе Ollama) в запросе, с: p50 / p95",
+            lambda r: f"{p(r['wait'], 50, 2)} / {p(r['wait'], 95, 2)}",
+        ),
         (
             "Поломка целиком, с: p50 / максимум",
             lambda r: f"{p(r['incident'], 50)} / {max(r['incident']):.1f}",
@@ -434,7 +459,7 @@ def plot_latency(runs: list[dict], path: Path) -> None:
 
 
 def plot_time_shares(runs: list[dict], path: Path) -> None:
-    fig, ax = plt.subplots(figsize=(8, 0.9 + 0.65 * len(runs)))
+    fig, ax = plt.subplots(figsize=(9, 0.9 + 0.65 * len(runs)))
     for y, run in enumerate(runs):
         left = 0.0
         for color, (part, share) in zip(COLORS, run["shares"].items(), strict=True):
@@ -457,25 +482,21 @@ def plot_time_shares(runs: list[dict], path: Path) -> None:
     ax.set_xlim(0, 1)
     ax.xaxis.set_major_formatter(matplotlib.ticker.PercentFormatter(1))
     clean_axes(ax, "На что уходит время агента")
-    ax.legend(ncols=3, frameon=False, loc="upper center", bbox_to_anchor=(0.5, -0.18))
+    ax.legend(ncols=4, frameon=False, loc="upper center", bbox_to_anchor=(0.5, -0.18))
     save(fig, path)
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("runs", nargs="+")
-    parser.add_argument("--out", type=Path, default=ROOT / "runs" / "report")
-    args = parser.parse_args()
-    if len(args.runs) > len(COLORS):
+def write_report(folders: list[Path], out: Path) -> str:
+    """Посчитать метрики по папкам с логами и сохранить таблицы и графики в out."""
+    if len(folders) > len(COLORS):
         sys.exit(f"Не больше {len(COLORS)} прогонов на одном графике")
-
     catalog = {entry["id"]: entry for entry in load_catalog()}
-    runs = [load_run(ROOT / "runs" / name, catalog) for name in args.runs]
+    runs = [load_run(folder, catalog) for folder in folders]
     models = [run["name"] for run in runs]
-    for run, folder in zip(runs, args.runs, strict=True):
+    for run, folder in zip(runs, folders, strict=True):
         # Одна модель в двух прогонах: без имени прогона их не различить.
         if models.count(run["name"]) > 1:
-            run["name"] = folder
+            run["name"] = folder.name
     sections = [
         "# Общие метрики\n\n" + table(runs),
         "# По типам поломок\n\n" + type_table(runs, catalog),
@@ -487,15 +508,58 @@ def main() -> None:
     if len(runs) == 2:
         sections[0] += "\n\n" + mcnemar(*runs)
     text = "\n\n".join(sections)
-    args.out.mkdir(parents=True, exist_ok=True)
-    (args.out / "metrics.md").write_text(text + "\n", encoding="utf-8")
-    plot_quality(runs, args.out / "quality.png")
-    plot_incidents(runs, catalog, args.out / "incidents.png")
-    plot_types(runs, catalog, args.out / "types.png")
-    plot_context(runs, args.out / "context.png")
-    plot_latency(runs, args.out / "latency.png")
-    plot_time_shares(runs, args.out / "time_shares.png")
-    print(text)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "metrics.md").write_text(text + "\n", encoding="utf-8")
+    plot_quality(runs, out / "quality.png")
+    plot_incidents(runs, catalog, out / "incidents.png")
+    plot_types(runs, catalog, out / "types.png")
+    plot_context(runs, out / "context.png")
+    plot_latency(runs, out / "latency.png")
+    plot_time_shares(runs, out / "time_shares.png")
+    return text
+
+
+def save_experiment(run_ids: list[str], name: str) -> Path:
+    """Сложить прогоны в experiments/<name>, сделать отчёт и вернуть папку с ним.
+
+    Прогоны с тестовыми поломками лежат в подпапке test со своим отчётом, git её не видит.
+    """
+    folder = ROOT / "experiments" / name
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / ".gitignore").write_text("test/\n", encoding="utf-8")
+    dev = dev_ids()
+    changed = []
+    for run_id in run_ids:
+        source = ROOT / "runs" / run_id
+        ids = {record["incident_id"] for record in read_lines(source / "incidents.jsonl")}
+        place = folder if ids <= dev else folder / "test"
+        shutil.copytree(source, place / run_id, dirs_exist_ok=True)
+        if place not in changed:
+            changed.append(place)
+    for place in changed:
+        runs = sorted(path.parent for path in place.glob("*/incidents.jsonl"))
+        write_report(runs, place / "report")
+    readme = folder / "README.md"
+    # Готовый README не трогаем: в нём могут быть выводы, написанные руками.
+    if not readme.exists():
+        readme.write_text(
+            f"# {name}\n\nТаблицы и графики в `report`, логи прогонов в соседних папках.\n",
+            encoding="utf-8",
+        )
+    return changed[-1] / "report"
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("runs", nargs="+")
+    parser.add_argument("--out", type=Path, default=ROOT / "runs" / "report")
+    parser.add_argument("--experiment", help="сохранить логи и отчёт в experiments/<имя>")
+    args = parser.parse_args()
+    if args.experiment:
+        report = save_experiment(args.runs, args.experiment)
+        print((report / "metrics.md").read_text(encoding="utf-8"))
+    else:
+        print(write_report([ROOT / "runs" / name for name in args.runs], args.out))
 
 
 if __name__ == "__main__":
