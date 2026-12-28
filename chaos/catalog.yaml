@@ -1,0 +1,78 @@
+# Поломки пайплайна. Набор dev: на нём настраивают агента.
+# data: изменить копию CSV запросом (исходная таблица зовётся t).
+# code: заменить фрагмент в копии кода; эталонный патч тогда обратная замена.
+# fix:  эталонный патч для поломки в данных. У unrecoverable его нет.
+- id: inc_01
+  class: schema_drift
+  title: price переименована в price_brl
+  data:
+    file: olist_order_items_dataset.csv
+    sql: SELECT * RENAME (price AS price_brl) FROM t
+  fix:
+    - file: pipeline/stg_items.py
+      search: CAST(price AS
+      replace: CAST(price_brl AS
+
+- id: inc_06
+  class: type_format
+  title: цена с запятой вместо точки
+  data:
+    file: olist_order_items_dataset.csv
+    sql: SELECT * REPLACE (replace(price, '.', ',') AS price) FROM t
+  fix:
+    - file: pipeline/stg_items.py
+      search: CAST(price AS
+      replace: CAST(REPLACE(price, ',', '.') AS
+
+- id: inc_10
+  class: type_format
+  title: 'слишком узкий тип цены: цены от 1000 становятся пустыми'
+  code:
+    - file: pipeline/stg_items.py
+      search: CAST(price AS DECIMAL(10, 2)) AS price
+      replace: TRY_CAST(price AS DECIMAL(5, 2)) AS price
+
+- id: inc_11
+  class: nulls
+  title: 500 лишних позиций без order_id, товара и цены
+  data:
+    file: olist_order_items_dataset.csv
+    sql: SELECT * FROM t UNION ALL SELECT NULL, order_item_id, NULL, seller_id, shipping_limit_date, NULL, NULL FROM (SELECT * FROM t LIMIT 500)
+  fix:
+    - file: pipeline/stg_items.py
+      search: FROM raw_items
+      replace: "FROM raw_items\n        WHERE order_id IS NOT NULL"
+
+- id: inc_16
+  class: join_fanout
+  title: 5000 позиций загружены дважды
+  data:
+    file: olist_order_items_dataset.csv
+    sql: SELECT * FROM t UNION ALL SELECT * FROM (SELECT * FROM t LIMIT 5000)
+  fix:
+    - file: pipeline/stg_items.py
+      search: "SELECT\n"
+      replace: "SELECT DISTINCT\n"
+
+- id: inc_19
+  class: filter_time
+  title: 'фильтр перевёрнут: все заказы, кроме доставленных'
+  code:
+    - file: pipeline/stg_orders.py
+      search: order_status = 'delivered'
+      replace: order_status <> 'delivered'
+
+- id: inc_23
+  class: silent_logic
+  title: выручка считается по стоимости доставки
+  code:
+    - file: pipeline/mart_daily_category_revenue.py
+      search: SUM(i.price)
+      replace: SUM(i.freight_value)
+
+- id: inc_26
+  class: unrecoverable
+  title: колонка price удалена
+  data:
+    file: olist_order_items_dataset.csv
+    sql: SELECT * EXCLUDE (price) FROM t
