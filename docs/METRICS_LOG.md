@@ -48,15 +48,24 @@
 | `iterations` | сколько было попыток починки |
 | `e2e_ms` | от получения поломки до итога |
 | `verify_ms` | сколько из этого заняли все вызовы `verify()` |
+| `stage_ms` | `VerifierReport.stage_ms` после каждой попытки, в том же порядке, что `failed_stages` |
 | `category` | `Diagnosis.category` последнего диагноза |
 | `failed_stages` | `VerifierReport.failed_stage` после каждой попытки по порядку, `null` значит, что проверки прошли |
 | `patch` | последний `Patch` целиком или `null` |
 
 ```json
-{"run_id": "2026-12-28_1500_7b", "incident_id": "inc_06", "model": "qwen2.5-coder:7b", "outcome": "fixed", "iterations": 2, "e2e_ms": 52000.0, "verify_ms": 9000.0, "category": "type_format", "failed_stages": ["run", null], "patch": {"edits": [{"file": "pipeline/stg_items.py", "search": "...", "replace": "..."}], "rationale": "..."}}
+{"run_id": "2026-12-28_1500_7b", "incident_id": "inc_06", "model": "qwen2.5-coder:7b", "outcome": "fixed", "iterations": 2, "e2e_ms": 52000.0, "verify_ms": 9000.0, "category": "type_format", "failed_stages": ["run", null], "stage_ms": [{"policy": 0.2, "apply": 15.0, "lint": 60.0, "prepare": 250.0, "run": 1900.0}, {"policy": 0.2, "apply": 15.0, "lint": 60.0, "prepare": 250.0, "run": 2100.0, "tests": 1800.0, "checks": 2.0}], "patch": {"edits": [{"file": "pipeline/stg_items.py", "search": "...", "replace": "..."}], "rationale": "..."}}
 ```
 
 `patch` обязателен: по нему A проверяет скрытые хеши и отличает верную починку от ложной. `fixed` значит только, что прошли видимые проверки.
+
+## Время этапов проверки
+
+`verify()` сам замеряет свои этапы и кладёт их в `report.stage_ms` (миллисекунды): `policy`, `apply`, `lint`, `prepare` (копирование кода и CSV), `run`, `tests`, `checks`. Этапа, до которого проверка не дошла, в словаре нет.
+
+- Агент переписывает словарь в `incidents.jsonl`: `stage_ms.append(report.stage_ms)` после каждого вызова `verify()`.
+- Модели эти числа не нужны. Поле исключено из `model_dump()` и `model_dump_json()`, поэтому само в промпт не попадёт. По той же причине в лог его надо брать как `report.stage_ms`, а не из `report.model_dump()`.
+- `verify_ms` агент по-прежнему замеряет сам вокруг `verify()`. Он чуть больше суммы этапов: сюда входит удаление временной папки.
 
 ## Как получить числа из Ollama
 

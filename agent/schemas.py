@@ -18,6 +18,9 @@ class VerifierReport(BaseModel):
     error_excerpt: str = ""
     anomalies: list[Anomaly] = []
     policy_violations: list[str] = []
+    # Сколько миллисекунд занял каждый этап проверки. Только для лога: exclude=True
+    # убирает поле из model_dump(), поэтому оно не попадает в промпт модели.
+    stage_ms: dict[str, float] = Field(default_factory=dict, exclude=True)
 
 
 Category = Literal[
