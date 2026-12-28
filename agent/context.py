@@ -1,0 +1,216 @@
+"""Пакет контекста для модели: триаж, отчёт, код шага и память.
+
+Агенту видно только то, что видит Verifier. Ответы (chaos/catalog.yaml, oracle/,
+baseline/stats.json) и сырые строки CSV в пакет не попадают.
+"""
+
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import yaml
+
+from agent.schemas import Triage
+from agent.triage import triage_from_incident
+
+ROOT = Path(__file__).resolve().parents[1]
+PIPELINE_YAML = ROOT / "target" / "pipeline.yaml"
+PROMPTS = Path(__file__).resolve().parent / "prompts"
+
+# Хвост лога: начало traceback для диагноза не нужно, а место падения в конце.
+LOG_LIMIT = 4000
+EXCERPT_LIMIT = 1200
+CODE_LIMIT = 12000
+
+DIAGNOSIS_SCHEMA = (
+    '{"category": "schema_drift|type_format|nulls|join_fanout|filter_time|silent_logic|unrecoverable", '
+    '"file": "pipeline/stg_items.py", "line_start": 1, "line_end": 1, '
+    '"root_cause": "что сломалось", "confidence": 0.0, "recoverable": true}'
+)
+PATCH_SCHEMA = (
+    '{"edits": [{"file": "pipeline/stg_items.py", "search": "старый фрагмент", '
+    '"replace": "новый фрагмент"}], "rationale": "почему так"}'
+)
+
+
+@dataclass
+class Context:
+    """Всё, что агент знает о поломке до первой попытки."""
+
+    incident: Path
+    triage: Triage
+    log: str
+    report: dict
+    code: dict[str, str] = field(default_factory=dict)  # pipeline/<имя>.py -> текст
+    steps: list[str] = field(default_factory=list)      # порядок шагов из pipeline.yaml
+
+
+def read_prompt(name: str) -> str:
+    """Текст промпта из agent/prompts: правила одинаковые для всех поломок."""
+    return (PROMPTS / f"{name}.md").read_text(encoding="utf-8").strip()
+
+
+def tail(text: str, limit: int) -> str:
+    return text if len(text) <= limit else "..." + text[-limit:]
+
+
+def describe_report(report: dict) -> str:
+    """Отчёт для промпта: только этап, ошибка и отклонения, без служебных полей."""
+    if not report:
+        return ""
+    short = {
+        "failed_stage": report.get("failed_stage"),
+        "error_excerpt": tail((report.get("error_excerpt") or "").strip(), EXCERPT_LIMIT),
+        "anomalies": report.get("anomalies") or [],
+    }
+    return json.dumps(short, ensure_ascii=False)
+
+
+def read_code(incident: Path) -> dict[str, str]:
+    """Код шагов из сломанной копии: ключи вида pipeline/stg_items.py."""
+    folder = Path(incident) / "broken" / "pipeline"
+    if not folder.is_dir():
+        return {}
+    return {
+        f"pipeline/{path.name}": path.read_text(encoding="utf-8", errors="replace")
+        for path in sorted(folder.glob("*.py"))
+    }
+
+
+def read_steps() -> list[str]:
+    """Порядок шагов из target/pipeline.yaml: по нему видно, кто чьи таблицы читает."""
+    try:
+        data = yaml.safe_load(PIPELINE_YAML.read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError):
+        return []
+    return [str(step.get("name")) for step in data.get("steps") or [] if step.get("name")]
+
+
+def load(incident: Path, triage: Triage | None = None) -> Context:
+    """Собрать контекст поломки. Triage считается сам, если его не передали."""
+    incident = Path(incident)
+    log_path = incident / "run.log"
+    report_path = incident / "report.json"
+    report = {}
+    if report_path.exists():
+        try:
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            report = {}
+    return Context(
+        incident=incident,
+        triage=triage or triage_from_incident(incident),
+        log=tail(log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else "", LOG_LIMIT),
+        report=report,
+        code=read_code(incident),
+        steps=read_steps(),
+    )
+
+
+def focus_files(context: Context, diagnosis=None, memory_files: list[str] | None = None) -> list[str]:
+    """Какие файлы давать целиком: шаг из диагноза, иначе из триажа, плюс те, что уже правили."""
+    names: list[str] = []
+    for candidate in (
+        getattr(diagnosis, "file", None),
+        context.triage.file,
+        *(memory_files or []),
+    ):
+        if candidate and candidate in context.code and candidate not in names:
+            names.append(candidate)
+    if not names:
+        # Шаг не определён: даём все файлы, кроме загрузки данных, иначе модель слепая.
+        names = [name for name in context.code if not name.endswith("load_sources.py")]
+    return names
+
+
+def describe_pipeline(context: Context, files: list[str]) -> str:
+    """Порядок шагов и то, какие таблицы делает каждый: связь между файлами."""
+    lines = []
+    for number, step in enumerate(context.steps, 1):
+        mark = " <- здесь поломка" if f"pipeline/{step}.py" in files else ""
+        lines.append(f"{number}. {step}{mark}")
+    return "\n".join(lines)
+
+
+def code_text(context: Context, files: list[str]) -> str:
+    """Код выбранных шагов целиком: файлы шагов короткие, резать по строкам не нужно."""
+    chunks = [f"=== {name} ===\n{context.code[name]}" for name in files if name in context.code]
+    return tail("\n\n".join(chunks), CODE_LIMIT)
+
+
+def describe_triage(context: Context) -> str:
+    """Что уже известно без модели: шаг, ошибка, строки, возможные классы."""
+    triage = context.triage
+    return json.dumps(
+        {
+            "step": triage.step,
+            "exception_type": triage.exception_type,
+            "file": triage.file,
+            "line": triage.line,
+            "class_candidates": triage.class_candidates,
+        },
+        ensure_ascii=False,
+    )
+
+
+def assemble(sections: list[tuple[str, str]]) -> tuple[list[dict], dict[str, str]]:
+    """Склеить разделы в одно сообщение и вернуть их же по ключам для context_tokens."""
+    parts: dict[str, str] = {}
+    blocks: list[str] = []
+    for key, text in sections:
+        if not text:
+            continue
+        parts[key] = text
+        blocks.append(text)
+    return [{"role": "user", "content": "\n\n".join(blocks)}], parts
+
+
+def diagnose_messages(context: Context) -> tuple[list[dict], dict[str, str]]:
+    """Промпт диагноста: правила, триаж, лог, отчёт, код и формат ответа."""
+    files = focus_files(context)
+    sections = [
+        ("rules", read_prompt("diagnose")),
+        ("log", "Что известно без модели:\n" + describe_triage(context)),
+        ("log", "Лог падения:\n" + context.log if context.log else ""),
+        ("report", "Отчёт проверки:\n" + describe_report(context.report)),
+        ("code", "Порядок шагов:\n" + describe_pipeline(context, files) + "\n\nКод пайплайна:\n" + code_text(context, files)),
+        ("schema", "Формат ответа:\n" + DIAGNOSIS_SCHEMA),
+    ]
+    return assemble(_merge_same_keys(sections))
+
+
+def fix_messages(diagnosis, context: Context, memory: str, files: list[str]) -> tuple[list[dict], dict[str, str]]:
+    """Промпт фиксера: правила, диагноз, отчёт, код, память и формат ответа."""
+    sections = [
+        ("rules", read_prompt("fix")),
+        ("log", "Диагноз:\n" + json.dumps(diagnosis.model_dump(), ensure_ascii=False)),
+        ("log", "Лог падения:\n" + context.log if context.log else ""),
+        ("report", "Отчёт проверки:\n" + describe_report(context.report)),
+        ("code", "Порядок шагов:\n" + describe_pipeline(context, files) + "\n\nКод пайплайна:\n" + code_text(context, files)),
+        ("memory", memory),
+        ("schema", "Формат ответа:\n" + PATCH_SCHEMA),
+    ]
+    return assemble(_merge_same_keys(sections))
+
+
+def _merge_same_keys(sections: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Два раздела с ключом log склеиваем: в parts один ключ считается один раз."""
+    merged: list[tuple[str, str]] = []
+    for key, text in sections:
+        if not text:
+            continue
+        for index, (known, previous) in enumerate(merged):
+            if known == key:
+                merged[index] = (key, previous + "\n\n" + text)
+                break
+        else:
+            merged.append((key, text))
+    return merged
+
+
+def file_lines(incident: Path, file: str) -> int:
+    """Сколько строк в файле шага: для проверки, что диагноз не указывает за конец файла."""
+    path = Path(incident) / "broken" / file
+    if not path.is_file():
+        return 0
+    return len(path.read_text(encoding="utf-8", errors="replace").splitlines())
