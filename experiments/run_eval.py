@@ -5,7 +5,7 @@
 
 Без --incidents берутся все dev-поломки, --incidents test берёт все тестовые.
 После прогона логи и отчёт появляются в experiments/<имя>. Имя задаёт --experiment, без него это
-run-id. Прогоны с одним --experiment попадают в общий отчёт и сравниваются. Прогоны на тестовых
+run-id. Проба на отдельных поломках попадает туда, только если --experiment задан. Прогоны с одним --experiment попадают в общий отчёт и сравниваются. Прогоны на тестовых
 поломках лежат отдельно, в подпапке test, которая закрыта от git.
 Если Ollama на другом компьютере (OLLAMA_HOST), видеокарту узнаём через --gpu-ssh:
     --gpu-ssh "-p <порт> root@<адрес>"
@@ -35,7 +35,7 @@ import yaml
 from agent.schemas import Edit
 from chaos.generate import matches_reference
 from chaos.operators import change_code
-from experiments.metrics import save_experiment
+from experiments.metrics import check_room, save_experiment
 from profiler.stats import RESULT_TABLES
 from sandbox.runner import run_checks
 
@@ -122,7 +122,7 @@ def main() -> None:
     parser.add_argument("--model", required=True)
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--incidents", nargs="+", default=["dev"])
-    parser.add_argument("--experiment", help="папка в experiments/, по умолчанию run-id")
+    parser.add_argument("--experiment", help="папка в experiments/ для отчёта")
     parser.add_argument("--gpu-ssh", help="параметры ssh для сервера, где работает Ollama")
     args = parser.parse_args()
 
@@ -134,6 +134,12 @@ def main() -> None:
         sys.exit(f"Сначала соберите поломки: python chaos/generate.py {' '.join(absent)}")
 
     run_dir = ROOT / "runs" / args.run_id
+    experiment = args.experiment
+    if experiment is None and args.incidents in (["dev"], ["test"]):
+        experiment = args.run_id
+    if experiment:
+        earlier = {record["incident_id"] for record in read_lines(run_dir / "incidents.jsonl")}
+        check_room(experiment, args.run_id, earlier | set(ids))
     run_dir.mkdir(parents=True, exist_ok=True)
     finished = keep_finished(run_dir)
 
@@ -172,8 +178,9 @@ def main() -> None:
             flush=True,
         )
 
-    saved = save_experiment([args.run_id], args.experiment or args.run_id)
-    print(f"Отчёт: {saved / 'metrics.md'}")
+    if experiment:
+        saved = save_experiment([args.run_id], experiment)
+        print(f"Отчёт: {saved / 'metrics.md'}")
 
 
 if __name__ == "__main__":

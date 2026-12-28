@@ -76,6 +76,24 @@ def server_ms(call: dict) -> float:
     return sum(call[key] or 0 for key in ("load_ms", "prompt_eval_ms", "eval_ms"))
 
 
+def keep_useful(folders: list[Path]) -> list[Path]:
+    """Убрать прогоны, где агент упал на всех поломках: считать по ним нечего."""
+    useful = []
+    for folder in folders:
+        incidents = read_lines(folder / "incidents.jsonl")
+        if any(i["outcome"] != "error" for i in incidents):
+            useful.append(folder)
+            continue
+        reason = f" Последняя ошибка: {incidents[-1]['error']}." if incidents else ""
+        print(f"Пропускаю {folder.name}: нет ни одной законченной поломки.{reason}")
+    if not useful:
+        sys.exit(
+            "Отчёт не построен. Проверьте, что Ollama отвечает (и туннель открыт), "
+            "и повторите прогон той же командой. Логи остались в runs/."
+        )
+    return useful
+
+
 def load_run(run_dir: Path, catalog: dict[str, dict]) -> dict:
     """Прочитать логи прогона и посчитать по ним все числа."""
     incidents = read_lines(run_dir / "incidents.jsonl")
@@ -314,6 +332,8 @@ def plot_quality(runs: list[dict], path: Path) -> None:
                 continue
             value = done / total
             low, high = wilson(done, total)
+            # При 0% и 100% из-за округления граница может оказаться чуть по другую сторону доли.
+            low, high = min(low, value), max(high, value)
             ax.bar(x, value, width=0.45, color=COLORS[x])
             ax.errorbar(
                 x, value, yerr=[[value - low], [high - value]], color=INK, capsize=4, lw=1.2
@@ -488,6 +508,7 @@ def plot_time_shares(runs: list[dict], path: Path) -> None:
 
 def write_report(folders: list[Path], out: Path) -> str:
     """Посчитать метрики по папкам с логами и сохранить таблицы и графики в out."""
+    folders = keep_useful(folders)
     if len(folders) > len(COLORS):
         sys.exit(f"Не больше {len(COLORS)} прогонов на одном графике")
     catalog = {entry["id"]: entry for entry in load_catalog()}
@@ -519,21 +540,47 @@ def write_report(folders: list[Path], out: Path) -> str:
     return text
 
 
+def choose_place(name: str, ids: set[str]) -> Path:
+    """Куда в experiments/<name> класть прогон. Всё, где есть тестовые поломки, идёт в test."""
+    folder = ROOT / "experiments" / name
+    return folder if ids <= dev_ids() else folder / "test"
+
+
+def check_room(name: str, run_id: str, ids: set[str]) -> None:
+    """Проверить до запуска модели, что прогон поместится в общий отчёт."""
+    place = choose_place(name, ids)
+    others = [p.parent.name for p in place.glob("*/incidents.jsonl") if p.parent.name != run_id]
+    if len(others) >= len(COLORS):
+        sys.exit(
+            f"В {place} уже {len(others)} прогонов, больше в один отчёт не помещается. "
+            "Задайте другое имя в --experiment."
+        )
+
+
+def hide_tests(folder: Path) -> None:
+    """Закрыть подпапку test от git. Чужие строки в .gitignore сохраняем."""
+    path = folder / ".gitignore"
+    lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+    # Строка с ! ниже могла бы снова открыть папку, поэтому правило должно стоять после неё.
+    rules = [line for line in lines if line == "test/" or line.startswith("!")]
+    if not rules or rules[-1] != "test/":
+        path.write_text("\n".join([*lines, "test/"]) + "\n", encoding="utf-8")
+
+
 def save_experiment(run_ids: list[str], name: str) -> Path:
     """Сложить прогоны в experiments/<name>, сделать отчёт и вернуть папку с ним.
 
     Прогоны с тестовыми поломками лежат в подпапке test со своим отчётом, git её не видит.
     """
     folder = ROOT / "experiments" / name
+    sources = keep_useful([ROOT / "runs" / run_id for run_id in run_ids])
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / ".gitignore").write_text("test/\n", encoding="utf-8")
-    dev = dev_ids()
+    hide_tests(folder)
     changed = []
-    for run_id in run_ids:
-        source = ROOT / "runs" / run_id
+    for source in sources:
         ids = {record["incident_id"] for record in read_lines(source / "incidents.jsonl")}
-        place = folder if ids <= dev else folder / "test"
-        shutil.copytree(source, place / run_id, dirs_exist_ok=True)
+        place = choose_place(name, ids)
+        shutil.copytree(source, place / source.name, dirs_exist_ok=True)
         if place not in changed:
             changed.append(place)
     for place in changed:
