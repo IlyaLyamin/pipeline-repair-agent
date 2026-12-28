@@ -76,3 +76,23 @@
   data:
     file: olist_order_items_dataset.csv
     sql: SELECT * EXCLUDE (price) FROM t
+
+# Две дополнительные dev-поломки, чтобы пробный прогон был на 10, а тестовые остались нетронутыми.
+- id: inc_31
+  class: schema_drift
+  title: freight_value переименована в freight
+  data:
+    file: olist_order_items_dataset.csv
+    sql: SELECT * RENAME (freight_value AS freight) FROM t
+  fix:
+    - file: pipeline/stg_items.py
+      search: CAST(freight_value AS
+      replace: CAST(freight AS
+
+- id: inc_32
+  class: silent_logic
+  title: в выручку попала доставка
+  code:
+    - file: pipeline/mart_daily_category_revenue.py
+      search: SUM(i.price)
+      replace: SUM(i.price + i.freight_value)
