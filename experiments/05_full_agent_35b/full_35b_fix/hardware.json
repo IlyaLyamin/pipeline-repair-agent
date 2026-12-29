@@ -1,0 +1,7 @@
+{
+  "model": "qwen4:35b-a3b",
+  "num_ctx": 8192,
+  "model_bytes": 22200933415,
+  "model_vram_bytes": 22200933415,
+  "gpu": "NVIDIA L40S, 23084 MiB, 46068 MiB"
+}

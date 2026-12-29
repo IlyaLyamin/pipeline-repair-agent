@@ -94,7 +94,7 @@ def split_tokens(parts: dict[str, str] | None, prompt_tokens: int | None) -> dic
     total = sum(sizes.values())
     if total == 0:
         return None
-    return {name: round(prompt_tokens * size / total) for name, size in sizes.items() if size}
+    return {name: round(prompt_tokens * size / total) for name, size in sizes.items()}
 
 
 class JsonLLM:
