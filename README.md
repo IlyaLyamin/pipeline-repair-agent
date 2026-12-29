@@ -1,116 +1,121 @@
 # Pipeline Repair
 
-Локальный агент, который чинит упавшие пайплайны данных. Приложение запускает ваши Python-скрипты,
-замечает падения и отклонения в данных, просит модель найти причину и предложить правку. Правка
-сначала проверяется на копии папки и базы, а в ваш код попадает после подтверждения.
+A local AI agent that fixes broken data pipelines. The app runs your Python scripts, notices crashes
+and unexpected changes in the data, and asks a model to find the cause and propose a fix. Every fix is
+first tested on a copy of your folder and database, and reaches your code after you approve it.
 
-Модель работает через [Ollama](https://ollama.com) на вашем компьютере, поэтому код и данные никуда
-не отправляются.
+The model runs through [Ollama](https://ollama.com) on your computer, so your code and data are not
+sent anywhere.
 
-## Установка
+## Installation
 
-Нужны:
+You need:
 
 - [Ollama](https://ollama.com/download);
-- [uv](https://docs.astral.sh/uv/getting-started/installation/), он ставит приложения на Python. Сам
-  Python (3.12 или новее) uv скачает, если его нет.
+- [uv](https://docs.astral.sh/uv/getting-started/installation/), which installs Python apps. If you
+  don't have Python 3.12 or newer, uv downloads it for you.
 
-Команды для Windows PowerShell.
+The commands below are for Windows PowerShell.
 
-1. Установить uv, если его ещё нет, и открыть новое окно терминала:
+1. Install uv if you don't have it yet, then open a new terminal window:
 
    ```powershell
    winget install --id astral-sh.uv
    ```
 
-2. Установить Pipeline Repair:
+2. Install Pipeline Repair:
 
    ```powershell
    uv tool install https://github.com/IlyaLyamin/pipeline-repair-agent/releases/download/v0.1.0/pipeline_repair_agent-0.1.0-py3-none-any.whl
    ```
 
-   Можно и скачать файл `.whl` со вкладки
-   [Releases](https://github.com/IlyaLyamin/pipeline-repair-agent/releases), а потом передать команде
-   путь к нему. Вместо uv подойдёт `pipx install` с тем же адресом.
+   You can also download the `.whl` file from the
+   [Releases](https://github.com/IlyaLyamin/pipeline-repair-agent/releases) page and pass its path to
+   the same command. `pipx install` works in place of uv.
 
-3. Скачать модель, 4,7 ГБ:
+3. Download a model (4.7 GB):
 
    ```powershell
    ollama pull qwen2.5-coder:7b
    ```
 
-4. Запустить:
+4. Start the app:
 
    ```powershell
    pipeline-repair
    ```
 
-Приложение откроется в браузере: http://127.0.0.1:8765. Остановить его можно клавишами Ctrl+C.
-Если терминал не находит команду, выполните `uv tool update-shell` и откройте новое окно.
+The app opens in your browser at http://127.0.0.1:8765. Press Ctrl+C in the terminal to stop it.
+If the terminal can't find the command, run `uv tool update-shell` and open a new window.
 
-## Попробовать на примере
+The interface is in Russian, so the steps below give each button name with a translation.
 
-1. Нажмите «Добавить примеры» и запустите пайплайн «Магазин». Все скрипты должны пройти.
-2. Сломайте данные, в выгрузке переименуется колонка с ценой:
+## Try the example
+
+1. Click «Добавить примеры» (Add examples) and run the «Магазин» (Shop) pipeline. All scripts should
+   pass.
+2. Break the data. This renames the price column in the orders file:
 
    ```powershell
    pipeline-repair example rename
    ```
 
-3. Запустите «Загрузить заказы» ещё раз. Скрипт упадёт, нажмите «Починить».
-4. Верните исправные данные:
+3. Run «Загрузить заказы» (Load orders) again. The script fails. Click «Починить» (Repair) and review
+   the proposed fix.
+4. If you applied the fix, click «Откатить правку» (Undo the fix) to restore the code. Then restore the
+   data:
 
    ```powershell
    pipeline-repair example reset
    ```
 
-## Подключить свой проект
+## Connect your own project
 
-1. Нажмите «Выбрать папку» и укажите папку со скриптами. Приложение само найдёт скрипты, базу, тесты
-   и окружение `.venv`.
-2. Проверьте настройки:
-   - **Скрипты.** Отдельные или шаги по порядку, и какие из них агенту можно менять.
-   - **Python для скриптов.** Python, в котором стоят библиотеки вашего проекта. Если `.venv` не
-     нашлось, укажите путь сами.
-   - **База DuckDB.** С ней приложение сверяет число строк, суммы и долю пустых значений.
-   - **Тесты pytest.** Если они есть, pytest должен стоять в окружении проекта.
-3. Запустите пайплайн, пока он исправен: статистика базы сохранится как норма.
-4. Если пайплайн должен запускаться сам, задайте время в «Настройках», раздел «Запуск по расписанию».
-   Расписание работает, пока приложение открыто.
-5. Когда что-то сломается, нажмите «Починить», посмотрите правку и примените её. Правку можно
-   откатить.
+1. Click «Выбрать папку» (Choose folder) and select the folder with your scripts. The app finds the
+   scripts, database, tests and `.venv` environment on its own.
+2. Check the settings:
+   - **Scripts.** Whether they run separately or as ordered steps, and which ones the agent may edit.
+   - **Python for the scripts.** The Python that has your project's libraries. If no `.venv` was found,
+     enter the path yourself.
+   - **DuckDB database.** The app uses it to compare row counts, sums and the share of empty values.
+   - **pytest tests.** If you have them, pytest must be installed in your project's environment.
+3. Run the pipeline while it still works. The app saves the database statistics as the baseline.
+4. To run the pipeline automatically, set a time in «Настройки» (Settings) under «Запуск по расписанию»
+   (Scheduled runs). The schedule works while the app is open.
+5. When something breaks, click «Починить» (Repair), review the fix and apply it. You can undo it later.
 
-Что нужно от скриптов:
+What your scripts need:
 
-- Скрипт запускается из папки пайплайна, поэтому пути к файлам и базе пишите относительно неё.
-- Если база лежит вне папки, берите её путь из переменной окружения `PIPELINE_DB`.
+- Scripts run from the pipeline folder, so use file and database paths relative to it.
+- If the database is outside that folder, read its path from the `PIPELINE_DB` environment variable.
 
-Подробнее о настройках и проверке правок: [docs/APP.md](docs/APP.md).
+More about settings and how fixes are checked: [docs/APP.md](docs/APP.md) (in Russian).
 
-## Ограничения
+## Limitations
 
-- **Не запускайте агента на скриптах, которые пишут в Postgres, облако или API.** Копируются только
-  папка и файл DuckDB, поэтому проверка правки изменит настоящие внешние данные.
-- Код с правкой модели запускается на копии, но с правами вашего пользователя и без изоляции от
-  системы. Подключайте только свои проекты.
-- Поддерживаются только скрипты Python. dbt и Airflow не поддерживаются.
-- Лучше всего агент знает ошибки в SQL внутри Python (`con.execute`). Код на pandas он чинит хуже.
-- Небольшие модели часто не справляются. Модель 7B годится, чтобы попробовать, для работы лучше брать
-  модель крупнее. Добавить её можно на странице «Модели».
-- Интерфейс только на русском. Проверено на Windows.
+- **Do not run the agent on scripts that write to Postgres, cloud storage or APIs.** Only the folder
+  and the DuckDB file are copied, so testing a fix would change the real external data.
+- Code changed by the model runs on a copy, but with your user permissions and without isolation from
+  the system. Connect only your own projects.
+- Only Python scripts are supported. dbt and Airflow are not.
+- The agent is best at errors in SQL inside Python (`con.execute`). It is less reliable with pandas
+  code.
+- Small models often fail. The 7B model is fine for a first try, but use a larger one for real work.
+  You can add it on the «Модели» (Models) page.
+- The interface is in Russian only. Tested on Windows.
 
-## Обновить или удалить
+## Update or uninstall
 
-Настройки и история лежат в папке `.pipeline-repair` в вашей домашней папке. При обновлении и удалении
-они остаются.
+Settings and history are stored in the `.pipeline-repair` folder in your home directory. They are kept
+when you update or uninstall the app.
 
-Чтобы обновить, выполните команду установки с адресом новой версии. Чтобы удалить:
+To update, run the install command with the address of the new version. To uninstall:
 
 ```powershell
 uv tool uninstall pipeline-repair-agent
 ```
 
-## Для разработки
+## Development
 
 ```powershell
 git clone https://github.com/IlyaLyamin/pipeline-repair-agent.git
@@ -131,5 +136,6 @@ uv pip install -r requirements.txt
 .\.venv\Scripts\python.exe -m pipeline_repair
 ```
 
-При запуске из репозитория настройки лежат в `app_data/`. Собрать пакет: `uv build`, файлы появятся в
-`dist/`. Инструмент лежит в `pipeline_repair/`, остальные папки относятся к экспериментам.
+When you run the app from the repository, its settings are stored in `app_data/`. To build the package,
+run `uv build`; the files appear in `dist/`. The tool itself is in `pipeline_repair/`, and the other
+folders are for the experiments.
