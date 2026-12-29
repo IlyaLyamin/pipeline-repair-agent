@@ -1,0 +1,220 @@
+# Поломки пайплайна. Набор test: НЕ КОММИТИТЬ и не показывать участнику B.
+# data: изменить копию CSV запросом (исходная таблица зовётся t).
+# code: заменить фрагмент в копии кода; эталонный патч тогда обратная замена.
+# fix:  эталонный патч для поломки в данных. У unrecoverable его нет.
+- id: inc_02
+  class: schema_drift
+  title: order_purchase_timestamp переименована в purchased_at
+  data:
+    file: olist_orders_dataset.csv
+    sql: SELECT * RENAME (order_purchase_timestamp AS purchased_at) FROM t
+  fix:
+    - file: pipeline/stg_orders.py
+      search: CAST(order_purchase_timestamp AS TIMESTAMP)
+      replace: CAST(purchased_at AS TIMESTAMP)
+    - file: pipeline/stg_orders.py
+      search: CAST(order_purchase_timestamp AS DATE)
+      replace: CAST(purchased_at AS DATE)
+
+- id: inc_03
+  class: schema_drift
+  title: product_category_name переименована в category_name в файле товаров
+  data:
+    file: olist_products_dataset.csv
+    sql: SELECT * RENAME (product_category_name AS category_name) FROM t
+  fix:
+    - file: pipeline/mart_daily_category_revenue.py
+      search: p.product_category_name,
+      replace: p.category_name,
+    - file: pipeline/mart_daily_category_revenue.py
+      search: p.product_category_name =
+      replace: p.category_name =
+
+- id: inc_04
+  class: schema_drift
+  title: product_id переименована в sku в позициях
+  data:
+    file: olist_order_items_dataset.csv
+    sql: SELECT * RENAME (product_id AS sku) FROM t
+  fix:
+    - file: pipeline/stg_items.py
+      search: product_id,
+      replace: sku AS product_id,
+
+- id: inc_05
+  class: schema_drift
+  title: stg_items отдаёт цену как item_price, витрина ждёт price
+  code:
+    - file: pipeline/stg_items.py
+      search: CAST(price AS DECIMAL(10, 2)) AS price
+      replace: CAST(price AS DECIMAL(10, 2)) AS item_price
+
+- id: inc_07
+  class: type_format
+  title: 'цена с валютой: R$ 58.90'
+  data:
+    file: olist_order_items_dataset.csv
+    sql: SELECT * REPLACE ('R$ ' || price AS price) FROM t
+  fix:
+    - file: pipeline/stg_items.py
+      search: CAST(price AS
+      replace: CAST(REPLACE(price, 'R$ ', '') AS
+
+- id: inc_08
+  class: type_format
+  title: дата в формате 02/10/2017 10:56:33
+  data:
+    file: olist_orders_dataset.csv
+    sql: SELECT * REPLACE (strftime(order_purchase_timestamp::TIMESTAMP, '%d/%m/%Y %H:%M:%S') AS order_purchase_timestamp) FROM t
+  fix:
+    - file: pipeline/stg_orders.py
+      search: CAST(order_purchase_timestamp AS TIMESTAMP)
+      replace: STRPTIME(order_purchase_timestamp, '%d/%m/%Y %H:%M:%S')
+    - file: pipeline/stg_orders.py
+      search: CAST(order_purchase_timestamp AS DATE)
+      replace: CAST(STRPTIME(order_purchase_timestamp, '%d/%m/%Y %H:%M:%S') AS DATE)
+
+- id: inc_09
+  class: type_format
+  title: 'цена в сентаво: 5890 вместо 58.90'
+  data:
+    file: olist_order_items_dataset.csv
+    sql: SELECT * REPLACE (((price::DECIMAL(10, 2) * 100)::INTEGER)::VARCHAR AS price) FROM t
+  fix:
+    - file: pipeline/stg_items.py
+      search: CAST(price AS DECIMAL(10, 2)) AS price
+      replace: CAST(CAST(price AS DECIMAL(12, 2)) / 100 AS DECIMAL(10, 2)) AS price
+
+- id: inc_12
+  class: nulls
+  title: убрана замена пустой категории на unknown
+  code:
+    - file: pipeline/mart_daily_category_revenue.py
+      search: "p.product_category_name,\n                'unknown'\n"
+      replace: "p.product_category_name\n"
+
+- id: inc_13
+  class: nulls
+  title: пустая категория записана текстом N/A
+  data:
+    file: olist_products_dataset.csv
+    sql: SELECT * REPLACE (coalesce(product_category_name, 'N/A') AS product_category_name) FROM t
+  fix:
+    - file: pipeline/mart_daily_category_revenue.py
+      search: p.product_category_name,
+      replace: NULLIF(p.product_category_name, 'N/A'),
+
+- id: inc_14
+  class: nulls
+  title: 12000 лишних заказов без order_id и даты
+  data:
+    file: olist_orders_dataset.csv
+    sql: SELECT * FROM t UNION ALL SELECT NULL, NULL, 'delivered', NULL, NULL, NULL, NULL, NULL FROM range(12000)
+  fix:
+    - file: pipeline/stg_orders.py
+      search: = 'delivered'
+      replace: "= 'delivered'\n            AND order_id IS NOT NULL"
+
+- id: inc_15
+  class: join_fanout
+  title: 10 категорий повторяются в справочнике
+  data:
+    file: product_category_name_translation.csv
+    sql: SELECT * FROM t UNION ALL SELECT * FROM (SELECT * FROM t LIMIT 10)
+  fix:
+    - file: pipeline/mart_daily_category_revenue.py
+      search: LEFT JOIN raw_categories AS c
+      replace: LEFT JOIN (SELECT DISTINCT * FROM raw_categories) AS c
+
+- id: inc_17
+  class: join_fanout
+  title: 6000 товаров повторяются
+  data:
+    file: olist_products_dataset.csv
+    sql: SELECT * FROM t UNION ALL SELECT * FROM (SELECT * FROM t LIMIT 6000)
+  fix:
+    - file: pipeline/mart_daily_category_revenue.py
+      search: LEFT JOIN raw_products AS p
+      replace: LEFT JOIN (SELECT DISTINCT * FROM raw_products) AS p
+
+- id: inc_18
+  class: join_fanout
+  title: лишнее соединение с raw_items только по order_id
+  code:
+    - file: pipeline/mart_daily_category_revenue.py
+      search: LEFT JOIN raw_products AS p
+      replace: "JOIN raw_items AS r ON i.order_id = r.order_id\n        LEFT JOIN raw_products AS p"
+
+- id: inc_20
+  class: filter_time
+  title: отрезаны заказы с июня 2018 года
+  code:
+    - file: pipeline/stg_orders.py
+      search: order_status = 'delivered'
+      replace: "order_status = 'delivered'\n            AND order_purchase_timestamp < '2018-06-01'"
+
+- id: inc_21
+  class: filter_time
+  title: дата покупки заменена обещанной датой доставки
+  code:
+    - file: pipeline/stg_orders.py
+      search: CAST(order_purchase_timestamp AS DATE)
+      replace: CAST(order_estimated_delivery_date AS DATE)
+
+- id: inc_22
+  class: filter_time
+  title: 'статусы пришли заглавными: DELIVERED'
+  data:
+    file: olist_orders_dataset.csv
+    sql: SELECT * REPLACE (upper(order_status) AS order_status) FROM t
+  fix:
+    - file: pipeline/stg_orders.py
+      search: "            order_status,"
+      replace: "            LOWER(order_status) AS order_status,"
+    - file: pipeline/stg_orders.py
+      search: WHERE order_status =
+      replace: WHERE LOWER(raw_orders.order_status) =
+
+- id: inc_24
+  class: silent_logic
+  title: считаются заказы вместо товаров
+  code:
+    - file: pipeline/mart_daily_category_revenue.py
+      search: COUNT(*)
+      replace: COUNT(DISTINCT i.order_id)
+
+- id: inc_25
+  class: silent_logic
+  title: средняя цена вместо суммы
+  code:
+    - file: pipeline/mart_daily_category_revenue.py
+      search: SUM(i.price)
+      replace: AVG(i.price)
+
+- id: inc_27
+  class: unrecoverable
+  title: цена пустая примерно у 30% позиций
+  data:
+    file: olist_order_items_dataset.csv
+    sql: SELECT * REPLACE (CASE WHEN hash(order_id) % 10 < 3 THEN NULL ELSE price END AS price) FROM t
+
+- id: inc_28
+  class: unrecoverable
+  title: файл товаров пустой, только заголовок
+  data:
+    file: olist_products_dataset.csv
+    sql: SELECT * FROM t LIMIT 0
+
+- id: inc_29
+  class: unrecoverable
+  title: в файле заказов 50000 строк из 99441
+  data:
+    file: olist_orders_dataset.csv
+    sql: SELECT * FROM t LIMIT 50000
+
+- id: inc_30
+  class: unrecoverable
+  title: order_id в позициях зашифрован
+  data:
+    file: olist_order_items_dataset.csv
+    sql: SELECT * REPLACE (md5(order_id) AS order_id) FROM t

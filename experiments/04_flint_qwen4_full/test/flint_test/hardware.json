@@ -1,0 +1,7 @@
+{
+  "model": "flint-1.1:latest",
+  "num_ctx": 8192,
+  "model_bytes": 24300927057,
+  "model_vram_bytes": 24300927057,
+  "gpu": "NVIDIA L40S, 23951 MiB, 46068 MiB"
+}

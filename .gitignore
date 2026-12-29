@@ -5,9 +5,8 @@ data/raw/*
 !data/raw/.gitkeep
 runs/*
 !runs/.gitkeep
-# Инциденты генерируются заново, test-поломки не публикуем до конца эксперимента.
+# Инциденты собираются заново: python chaos/generate.py
 chaos/incidents/
-chaos/catalog_test.yaml
 # Состояние приложения и данные примеров.
 app_data/
 demo/*/data/

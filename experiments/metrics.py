@@ -557,25 +557,14 @@ def check_room(name: str, run_id: str, ids: set[str]) -> None:
         )
 
 
-def hide_tests(folder: Path) -> None:
-    """Закрыть подпапку test от git. Чужие строки в .gitignore сохраняем."""
-    path = folder / ".gitignore"
-    lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
-    # Строка с ! ниже могла бы снова открыть папку, поэтому правило должно стоять после неё.
-    rules = [line for line in lines if line == "test/" or line.startswith("!")]
-    if not rules or rules[-1] != "test/":
-        path.write_text("\n".join([*lines, "test/"]) + "\n", encoding="utf-8")
-
-
 def save_experiment(run_ids: list[str], name: str) -> Path:
     """Сложить прогоны в experiments/<name>, сделать отчёт и вернуть папку с ним.
 
-    Прогоны с тестовыми поломками лежат в подпапке test со своим отчётом, git её не видит.
+    Прогоны с тестовыми поломками лежат в подпапке test со своим отчётом.
     """
     folder = ROOT / "experiments" / name
     sources = keep_useful([ROOT / "runs" / run_id for run_id in run_ids])
     folder.mkdir(parents=True, exist_ok=True)
-    hide_tests(folder)
     changed = []
     for source in sources:
         ids = {record["incident_id"] for record in read_lines(source / "incidents.jsonl")}

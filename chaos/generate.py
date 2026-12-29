@@ -3,8 +3,8 @@
     python chaos/generate.py                все поломки
     python chaos/generate.py inc_01 inc_06  только перечисленные
 
-chaos/catalog.yaml        dev-поломки, лежат в репозитории
-chaos/catalog_test.yaml   test-поломки, только у участника A (в .gitignore)
+chaos/catalog.yaml        dev-поломки, на них агента отлаживали
+chaos/catalog_test.yaml   test-поломки, на них только измеряли качество
 
 Папка chaos/incidents/<id>/ содержит только то, что можно видеть агенту:
 broken/ (сломанный пайплайн), data/ (изменённые CSV), run.log и report.json.
