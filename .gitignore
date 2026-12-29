@@ -13,3 +13,5 @@ app_data/
 demo/*/data/
 *.duckdb
 *.duckdb.wal
+# Собранный пакет.
+dist/

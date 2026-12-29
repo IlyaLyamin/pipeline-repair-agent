@@ -4,17 +4,29 @@
 """
 
 import json
+import sys
 import time
+from datetime import datetime, timedelta
 
 import duckdb
 import pytest
 
-from agent.schemas import CodePatch
-from app import engine, storage
-from profiler.database import read_stats
-from sandbox.project import find_full_paths
-from sandbox.settings import PipelineSettings, StatsSettings, written_tables
-from sandbox.verifier import verify
+from pipeline_repair.agent.schemas import CodePatch
+from pipeline_repair.app import engine, scheduler, server, storage
+from pipeline_repair.profiler.database import read_stats
+from pipeline_repair.sandbox.project import (
+    find_full_paths,
+    find_outside,
+    find_python,
+    script_env,
+)
+from pipeline_repair.sandbox.settings import (
+    PipelineSettings,
+    Schedule,
+    StatsSettings,
+    written_tables,
+)
+from pipeline_repair.sandbox.verifier import verify
 
 LOAD = """import duckdb
 con = duckdb.connect("base.duckdb")
@@ -45,10 +57,9 @@ def place(tmp_path, monkeypatch):
 def open_worker(folder, model):
     """Тот же процесс, но без прогрева модели."""
     import subprocess
-    import sys
 
     code = (
-        "import sys; from pathlib import Path; import app.worker as w; "
+        "import sys; from pathlib import Path; import pipeline_repair.app.worker as w; "
         "w.warm_up = lambda *a: {'model': 'fake'}; w.main()"
     )
     with open(folder / "worker.log", "w", encoding="utf-8") as log:
@@ -186,6 +197,41 @@ def test_full_paths_are_found(place):
     assert find_full_paths(make(place)) == ["load.py"]
 
 
+def test_outside_libraries_are_found(place):
+    assert find_outside(make(place)) == []
+    (place / "total.py").write_text("import os\nfrom sqlalchemy import text\n", encoding="utf-8")
+    assert find_outside(make(place)) == ["sqlalchemy"]
+
+
+def test_project_python_is_found(tmp_path):
+    folder = tmp_path / "repo" / "etl"
+    folder.mkdir(parents=True)
+    (tmp_path / "repo" / ".git").mkdir()
+    python = tmp_path / "repo" / ".venv" / "Scripts" / "python.exe"
+    python.parent.mkdir(parents=True)
+    python.touch()
+    assert find_python(folder) == "", "без pyvenv.cfg это не окружение"
+    (tmp_path / "repo" / ".venv" / "pyvenv.cfg").touch()
+    assert find_python(folder) == str(python)
+
+
+def test_scripts_do_not_get_app_paths(monkeypatch):
+    monkeypatch.setenv("PYTHONPATH", "app")
+    monkeypatch.setenv("PIPELINE_OLD_PYTHONPATH", "")
+    assert "PYTHONPATH" not in script_env(None)
+    monkeypatch.setenv("PIPELINE_OLD_PYTHONPATH", "mine")
+    assert script_env(None)["PYTHONPATH"] == "mine"
+
+
+def test_tests_need_pytest(place, monkeypatch):
+    (place / "tests").mkdir()
+    settings = make(place, tests="tests").model_dump()
+    assert server.check_settings(settings).tests == "tests"
+    monkeypatch.setattr(server, "has_pytest", lambda python: False)
+    with pytest.raises(engine.Refused, match="pytest"):
+        server.check_settings(settings)
+
+
 def test_limits():
     stats = StatsSettings.model_validate(
         {
@@ -217,3 +263,116 @@ def test_nan_counts_as_empty(tmp_path):
     assert stats["t"]["null_share"]["x"] == pytest.approx(2 / 3, abs=1e-6)
     assert stats["t"]["sum"]["x"] == 1.5
     assert stats["my table"]["row_count"] == 0
+
+
+# Расписание
+
+DAILY = Schedule(kind="daily", time="06:00", days=[0, 4])
+HOURLY = {"kind": "interval", "minutes": 60}
+
+
+def plan(folder, now, **changes):
+    storage.save_settings("p", make(folder, schedule=HOURLY, **changes))
+    scheduler.check("p", now)
+    return datetime.fromisoformat(scheduler.read("p")["next"])
+
+
+def scheduled():
+    runs = [storage.load_run("p", rid) for rid in storage.list_runs("p")]
+    return [run for run in runs if run["trigger"] == "schedule"]
+
+
+def test_next_time():
+    monday = datetime(2026, 12, 28, 5, 59)
+    assert scheduler.next_time(DAILY, monday) == datetime(2026, 12, 28, 6, 0)
+    assert scheduler.next_time(DAILY, datetime(2026, 12, 28, 6, 0)) == datetime(2027, 1, 1, 6, 0)
+    once = DAILY.model_copy(update={"days": [0]})
+    assert scheduler.next_time(once, datetime(2026, 12, 28, 6, 0)) == datetime(2027, 1, 4, 6, 0)
+    for wrong in ({"time": "25:00"}, {"days": []}, {"days": [7]}, {"minutes": 0}):
+        with pytest.raises(ValueError):
+            Schedule.model_validate({"kind": "daily", **wrong})
+
+
+def test_schedule_starts_pipeline_once(place):
+    now = datetime(2026, 12, 29, 12, 0)
+    due = plan(place, now)
+    assert due == now + timedelta(hours=1)
+    scheduler.check("p", due - timedelta(seconds=1))
+    assert not scheduled()
+    scheduler.check("p", due + timedelta(seconds=2))
+    scheduler.check("p", due + timedelta(seconds=4))
+    wait()
+    assert [run["status"] for run in scheduled()] == ["ok"]
+    assert scheduler.read("p")["next"] == "2026-12-29T14:00:00", "срок не сползает"
+
+    storage.save_settings("p", make(place))
+    scheduler.check("p", due + timedelta(hours=1))
+    assert scheduler.read("p") == {} and len(scheduled()) == 1
+
+
+def test_missed_and_busy_runs_are_skipped(place):
+    now = datetime(2026, 12, 29, 12, 0)
+    due = plan(place, now)
+    scheduler.check("p", due + timedelta(hours=5))
+    assert "закрыто" in scheduler.read("p")["note"]
+    due = datetime.fromisoformat(scheduler.read("p")["next"])
+    assert due == now + timedelta(hours=7)
+    engine.take("p", "идёт запуск")
+    scheduler.check("p", due)
+    engine.release("p")
+    assert "идёт запуск" in scheduler.read("p")["note"]
+    assert not scheduled()
+
+
+def test_schedule_waits_for_decision(place):
+    run()
+    write_sales(place, "id,cost")
+    broken = run()
+    answer(place, edits=[FIX])
+    engine.start_repair("p", broken["id"], "7b")
+    wait()
+    due = plan(place, datetime(2026, 12, 29, 12, 0))
+    scheduler.check("p", due)
+    assert "ждёт вашего решения" in scheduler.read("p")["note"]
+    assert not scheduled()
+    engine.reject("p", broken["id"])
+    scheduler.check("p", due + timedelta(hours=1))
+    wait()
+    assert len(scheduled()) == 1
+    assert scheduler.read("p")["note"] == ""
+
+
+def test_schedule_repairs_and_does_not_repeat_failed_agent(place):
+    agent = {"model": "7b", "start": "auto", "apply": "auto"}
+    run()
+    write_sales(place, "id,cost")
+    answer(place, edits=[{**FIX, "replace": "CAST('0' AS"}])
+    due = plan(place, datetime(2026, 12, 29, 12, 0), agent=agent)
+    for hour in range(3):
+        scheduler.check("p", due + timedelta(hours=hour))
+        wait()
+    last, middle, first = scheduled()
+    assert first["repair"]["status"] == "gave_up"
+    assert middle["repair"] is None and last["repair"] is None
+    assert "уже разбирали" in last["repair_refused"]
+
+    write_sales(place, "id,price")
+    scheduler.check("p", due + timedelta(hours=3))
+    wait()
+    write_sales(place, "id,cost")
+    answer(place, edits=[FIX])
+    scheduler.check("p", due + timedelta(hours=4))
+    wait()
+    assert scheduled()[0]["repair"]["status"] == "applied"
+    assert storage.load_run("p", storage.list_runs("p")[0])["status"] == "ok"
+
+
+def test_old_scheduled_runs_are_removed(place, monkeypatch):
+    monkeypatch.setattr(scheduler, "KEEP", 1)
+    kept = run()["id"]
+    due = plan(place, datetime(2026, 12, 29, 12, 0))
+    for hour in range(3):
+        scheduler.check("p", due + timedelta(hours=hour))
+        wait()
+    assert len(scheduled()) == 1
+    assert kept in storage.list_runs("p"), "запуски человека не удаляем"

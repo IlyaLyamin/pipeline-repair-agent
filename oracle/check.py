@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 
 from oracle.hashing import hash_run
-from profiler.stats import RESULT_TABLES
+from pipeline_repair.profiler.stats import RESULT_TABLES
 
 REFERENCE = Path(__file__).resolve().parent / "reference_hashes.json"
 

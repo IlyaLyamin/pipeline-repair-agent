@@ -28,13 +28,13 @@ sys.path.insert(0, str(ROOT))
 
 import yaml
 
-from agent.hardware import warm_up
-from agent.schemas import Edit
-from chaos.operators import change_code
+from chaos.checks import run_checks
 from experiments.metrics import check_room, save_experiment
 from oracle.check import matches_reference
-from profiler.stats import RESULT_TABLES
-from sandbox.runner import run_checks
+from pipeline_repair.agent.hardware import warm_up
+from pipeline_repair.agent.schemas import Edit
+from pipeline_repair.profiler.stats import RESULT_TABLES
+from pipeline_repair.sandbox.edits import change_code
 
 
 def choose_incidents(names: list[str]) -> list[str]:
@@ -83,7 +83,7 @@ def is_correct(incident: Path, patch: dict) -> bool:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--agent", default="agent.simple")
+    parser.add_argument("--agent", default="pipeline_repair.agent.simple")
     parser.add_argument("--model", required=True)
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--incidents", nargs="+", default=["dev"])

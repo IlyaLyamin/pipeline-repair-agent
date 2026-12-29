@@ -1,0 +1,51 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "pipeline-repair-agent"
+dynamic = ["version"]
+description = "Local LLM agent that repairs broken Python data pipelines and verifies every patch on a copy"
+readme = "README.md"
+requires-python = ">=3.12"
+keywords = ["data-pipeline", "llm", "agent", "ollama", "duckdb"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Natural Language :: Russian",
+    "Topic :: Software Development :: Debuggers",
+]
+# ruff проверяет правки агента, pytest нужен проектам без своего окружения.
+dependencies = [
+    "duckdb>=2.0",
+    "ollama>=0.6",
+    "pydantic>=2.12",
+    "pytest>=9",
+    "PyYAML>=6.0",
+    "ruff>=0.15",
+]
+
+[project.scripts]
+pipeline-repair = "pipeline_repair.app.__main__:main"
+
+[project.urls]
+Repository = "https://github.com/IlyaLyamin/pipeline-repair-agent"
+
+[tool.hatch.version]
+path = "pipeline_repair/__init__.py"
+
+# В пакет идёт только инструмент. Эксперименты, эталоны и данные остаются в репозитории.
+[tool.hatch.build.targets.wheel]
+packages = ["pipeline_repair"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"demo/shop/load_products.py" = "pipeline_repair/shop/load_products.py"
+"demo/shop/load_orders.py" = "pipeline_repair/shop/load_orders.py"
+"demo/shop/daily_revenue.py" = "pipeline_repair/shop/daily_revenue.py"
+"demo/shop/update_stock.py" = "pipeline_repair/shop/update_stock.py"
+
+[tool.hatch.build.targets.sdist]
+include = ["pipeline_repair", "demo/shop/*.py", "README.md", "pyproject.toml"]
+
+# Снимки кода из старых прогонов не правим.
+[tool.ruff]
+extend-exclude = ["experiments/0*"]
