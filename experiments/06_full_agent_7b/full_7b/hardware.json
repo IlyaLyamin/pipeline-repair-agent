@@ -1,0 +1,7 @@
+{
+  "model": "qwen2.5-coder:7b",
+  "num_ctx": 8192,
+  "model_bytes": 4987132312,
+  "model_vram_bytes": 4987132312,
+  "gpu": "NVIDIA GeForce RTX 5070 Laptop GPU, 4906 MiB, 8151 MiB"
+}
