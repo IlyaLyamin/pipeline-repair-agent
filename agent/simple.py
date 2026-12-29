@@ -9,6 +9,7 @@ MAX_ITERATIONS раз. Сама модель ничего не помнит, п�
 
 import json
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -16,9 +17,10 @@ from pathlib import Path
 import ollama
 from pydantic import BaseModel, Field, ValidationError
 
-from agent.schemas import Category, Edit, Patch, VerifierReport
-from profiler.schema_diff import find_schema_changes
+from agent.schemas import Category, CodeEdit, CodePatch, Edit, VerifierReport
+from profiler.schema_diff import compare_headers, find_schema_changes
 from sandbox.policy import PROTECTED
+from sandbox.project import Project, load_project, read_headers
 from sandbox.verifier import verify
 
 MAX_ITERATIONS = 5
@@ -53,19 +55,36 @@ class Answer(BaseModel):
     edits: list[Edit] = Field(max_length=5)
 
 
+class ProjectAnswer(Answer):
+    """То же для пайплайна из приложения: имена файлов там любые."""
+
+    edits: list[CodeEdit] = Field(max_length=5)
+
+
 @dataclass
 class Attempt:
     """Одна неудачная попытка: что модель предложила и к чему это привело."""
 
-    edits: list[Edit]
+    edits: list[CodeEdit]
     result: str  # полный текст ошибки
     brief: str  # только главное из ошибки
     repeat_of: int | None = None  # номер попытки, где этот патч уже был
 
 
-def solve(incident: Path, run_dir: Path, model: str) -> None:
-    """Починить одну поломку и дописать строки в llm_calls.jsonl и incidents.jsonl."""
+def solve(
+    incident: Path,
+    run_dir: Path,
+    model: str,
+    on_event: Callable[..., None] = lambda kind, **data: None,
+) -> None:
+    """Починить одну поломку и дописать строки в llm_calls.jsonl и incidents.jsonl.
+
+    on_event вызывается на каждом шаге, по нему приложение показывает работу агента.
+    """
     start = time.perf_counter()
+    project = load_project(incident)
+    system = system_prompt(project)
+    schema = ProjectAnswer if project else Answer
     task = describe(incident)
     dialog = run_dir / "dialogs" / f"{incident.name}.md"
     dialog.parent.mkdir(exist_ok=True)
@@ -87,27 +106,34 @@ def solve(incident: Path, run_dir: Path, model: str) -> None:
             "num_ctx": NUM_CTX,
         }
         memory = [("memory", describe_attempts(attempts))] if attempts else []
-        write_request(dialog, iteration, task, memory)
-        text, answer, problem = ask(model, task + memory, call, run_dir)
+        write_request(dialog, iteration, system, task, memory)
+        on_event("ask", iteration=iteration)
+        text, answer, problem = ask(model, system, task + memory, call, run_dir, schema)
         write_text(dialog, "Модель ответила", text)
         if answer is None or (answer.can_fix and not answer.edits):
             problem = problem or "can_fix is true, but edits is empty."
             attempts.append(Attempt([], problem, problem))
+            on_event("bad_answer", iteration=iteration, problem=problem)
             continue
         category = answer.category
+        on_event("answer", iteration=iteration, **answer.model_dump())
         if not answer.can_fix:
             outcome = "escalated"
             break
-        patch = Patch(edits=answer.edits, rationale=answer.reason[:300])
+        patch = CodePatch(edits=answer.edits, rationale=answer.reason[:300])
         earlier = find_repeat(attempts, answer.edits)
         if earlier:
             first = attempts[earlier - 1]
             attempts.append(Attempt(answer.edits, first.result, first.brief, earlier))
+            on_event("repeat", iteration=iteration, repeat_of=earlier)
             continue
         verify_start = time.perf_counter()
         report = verify(incident, patch)
         verify_ms += (time.perf_counter() - verify_start) * 1000
         reports.append(report)
+        on_event(
+            "verified", iteration=iteration, report=report.model_dump(), stage_ms=report.stage_ms
+        )
         if report.visible_pass:
             outcome = "fixed"
             break
@@ -134,25 +160,55 @@ def solve(incident: Path, run_dir: Path, model: str) -> None:
     write_text(dialog, "Итог", f"{outcome}, попыток: {iteration}, повторов: {repeats}")
 
 
+def system_prompt(project: Project | None) -> str:
+    """Инструкция одна для всех, меняется только пример пути к файлу."""
+    if not project or not project.settings.editable:
+        return SYSTEM
+    return SYSTEM.replace("pipeline/stg_items.py", project.settings.editable[0])
+
+
+def source_changes(incident: Path, project: Project | None) -> list[dict] | None:
+    """Как изменились колонки исходных CSV. None, если удачного запуска ещё не было."""
+    if not project:
+        return find_schema_changes(incident / "data")
+    if not project.norm.headers:
+        return None
+    return compare_headers(project.norm.headers, read_headers(incident / "broken"))
+
+
+def code_files(incident: Path, project: Project | None) -> list[str]:
+    """Файлы, которые модель видит и может менять."""
+    broken = incident / "broken"
+    if not project:
+        paths = sorted((broken / "pipeline").glob("*.py"))
+        files = [path.relative_to(broken).as_posix() for path in paths]
+        return [file for file in files if file not in PROTECTED]
+    settings = project.settings
+    # Отдельные скрипты друг от друга не зависят: соседние задачи модели только мешают.
+    others = set(settings.files) - set(project.files) if settings.mode == "separate" else set()
+    return [f for f in settings.editable if f not in others and (broken / f).is_file()]
+
+
 def describe(incident: Path) -> list[tuple[str, str]]:
     """Всё, что модель узнаёт о поломке. Куски подписаны, чтобы посчитать их долю в контексте."""
+    project = load_project(incident)
     report = VerifierReport.model_validate_json(
         (incident / "report.json").read_text(encoding="utf-8")
     )
     parts = [("report", "# What is wrong"), *report_parts(report)]
+    found = source_changes(incident, project)
     changes = [
         f"{c['table']}: missing {c['missing'] or 'none'}, new {c['added'] or 'none'}"
-        for c in find_schema_changes(incident / "data")
+        for c in found or []
     ]
+    if found is None:
+        changes = ["unknown, there was no healthy run yet"]
     title = "# Source columns compared with the last healthy run"
     parts.append(("schema", "\n".join([title, *(changes or ["no changes"])])))
     parts.append(("code", "# Code"))
-    broken = incident / "broken"
-    for path in sorted((broken / "pipeline").glob("*.py")):
-        file = path.relative_to(broken).as_posix()
-        if file not in PROTECTED:
-            code = path.read_text(encoding="utf-8")
-            parts.append(("code", f"## {file}\n```python\n{code}```"))
+    for file in code_files(incident, project):
+        code = (incident / "broken" / file).read_text(encoding="utf-8")
+        parts.append(("code", f"## {file}\n```python\n{code}```"))
     return parts
 
 
@@ -181,10 +237,10 @@ def describe_briefly(report: VerifierReport) -> str:
     return "\n".join([*rest, *key[-2:]])
 
 
-def find_repeat(attempts: list[Attempt], edits: list[Edit]) -> int | None:
+def find_repeat(attempts: list[Attempt], edits: list[CodeEdit]) -> int | None:
     """Номер попытки с точно такими же правками. Порядок правок не важен."""
 
-    def key(items: list[Edit]) -> set[tuple[str, str, str]]:
+    def key(items: list[CodeEdit]) -> set[tuple[str, str, str]]:
         return {(e.file, e.search.strip(), e.replace.strip()) for e in items}
 
     for number, attempt in enumerate(attempts, 1):
@@ -210,21 +266,26 @@ def describe_attempts(attempts: list[Attempt]) -> str:
 
 
 def ask(
-    model: str, parts: list[tuple[str, str]], call: dict, run_dir: Path
+    model: str,
+    system: str,
+    parts: list[tuple[str, str]],
+    call: dict,
+    run_dir: Path,
+    schema: type[Answer],
 ) -> tuple[str, Answer | None, str]:
     """Один запрос к модели с записью в лог. Возвращает текст, разобранный ответ и ошибку."""
     messages = [
-        {"role": "system", "content": SYSTEM},
+        {"role": "system", "content": system},
         {"role": "user", "content": "\n".join(text for _, text in parts)},
     ]
     try:
-        text, numbers = timed_chat(model, messages)
+        text, numbers = timed_chat(model, messages, schema)
     except Exception as error:
         append_line(run_dir / "llm_calls.jsonl", {**call, **NO_NUMBERS, "error": repr(error)})
         raise
     answer, problem = None, ""
     try:
-        answer = Answer.model_validate_json(text)
+        answer = schema.model_validate_json(text)
     except ValidationError as error:
         details = [f"{e['loc']}: {e['msg']}" for e in error.errors()]
         problem = "The answer does not match the format.\n" + "\n".join(details)
@@ -233,7 +294,7 @@ def ask(
         {
             **call,
             **numbers,
-            "context_tokens": split_tokens(parts, numbers["prompt_tokens"]),
+            "context_tokens": split_tokens(system, parts, numbers["prompt_tokens"]),
             "valid_json": answer is not None,
             "from_cache": False,
             "error": None,
@@ -242,14 +303,16 @@ def ask(
     return text, answer, problem
 
 
-def split_tokens(parts: list[tuple[str, str]], total: int | None) -> dict[str, int] | None:
+def split_tokens(
+    system: str, parts: list[tuple[str, str]], total: int | None
+) -> dict[str, int] | None:
     """Оценка: сколько токенов входа занял каждый кусок.
 
     Ollama сообщает только общее число, поэтому делим его пропорционально длине текста.
     """
     if total is None:
         return None
-    sizes = {"rules": len(SYSTEM), "log": 0, "report": 0, "schema": 0, "code": 0, "memory": 0}
+    sizes = {"rules": len(system), "log": 0, "report": 0, "schema": 0, "code": 0, "memory": 0}
     for name, text in parts:
         sizes[name] += len(text)
     length = sum(sizes.values())
@@ -276,7 +339,7 @@ def can_think(model: str) -> bool:
     return "thinking" in (ollama.show(model).capabilities or [])
 
 
-def timed_chat(model: str, messages: list[dict]) -> tuple[str, dict]:
+def timed_chat(model: str, messages: list[dict], schema: type[Answer]) -> tuple[str, dict]:
     """Запрос к Ollama с замером времени. Ответ читаем по кускам, чтобы поймать первый токен."""
     client = ollama.Client(timeout=TIMEOUT)
     # Рассуждения съели бы лимит MAX_OUTPUT_TOKENS, и ответа бы не было.
@@ -288,7 +351,7 @@ def timed_chat(model: str, messages: list[dict]) -> tuple[str, dict]:
         model=model,
         messages=messages,
         stream=True,
-        format=Answer.model_json_schema(),
+        format=schema.model_json_schema(),
         think=think,
         options={"temperature": 0, "num_ctx": NUM_CTX, "num_predict": MAX_OUTPUT_TOKENS},
         keep_alive="30m",
@@ -322,14 +385,14 @@ def write_text(path: Path, title: str, text: str) -> None:
         file.write(f"\n## {title}\n\n````text\n{text}\n````\n")
 
 
-def write_request(path: Path, iteration: int, task: list, memory: list) -> None:
+def write_request(path: Path, iteration: int, system: str, task: list, memory: list) -> None:
     """Записать запрос для чтения. Инструкция и поломка не меняются, их пишем один раз."""
     with open(path, "a", encoding="utf-8") as file:
         file.write(f"\n# Попытка {iteration}\n")
         if iteration > 1:
             file.write("\nИнструкция и описание поломки те же, что в попытке 1.\n")
     if iteration == 1:
-        write_text(path, "Инструкция", SYSTEM)
+        write_text(path, "Инструкция", system)
         write_text(path, "Описание поломки", "\n".join(text for _, text in task))
     for _, text in memory:
         write_text(path, "Память о прошлых попытках", text)
