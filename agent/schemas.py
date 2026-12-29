@@ -38,17 +38,11 @@ CATEGORIES: tuple[str, ...] = get_args(Category)
 PIPELINE_FILE = re.compile(r"pipeline/[A-Za-z0-9_]+(/[A-Za-z0-9_]+)*\.py")
 
 
-class Edit(BaseModel):
+# Правка в любом пайплайне из приложения. Какие файлы можно менять, решает sandbox/policy.py.
+class CodeEdit(BaseModel):
     file: str      
     search: str    
     replace: str 
-
-    @field_validator("file")
-    @classmethod
-    def _only_pipeline(cls, value: str) -> str:
-        if not PIPELINE_FILE.fullmatch(value):
-            raise ValueError(f"нужен путь вида pipeline/<имя>.py от target/, получено {value!r}")
-        return value
 
     @field_validator("search")
     @classmethod
@@ -58,9 +52,23 @@ class Edit(BaseModel):
         return value
 
 
-class Patch(BaseModel):
-    edits: list[Edit] = Field(min_length=1, max_length=5)
+# Правка в учебном пайплайне target/: путь известен заранее.
+class Edit(CodeEdit):
+    @field_validator("file")
+    @classmethod
+    def _only_pipeline(cls, value: str) -> str:
+        if not PIPELINE_FILE.fullmatch(value):
+            raise ValueError(f"нужен путь вида pipeline/<имя>.py от target/, получено {value!r}")
+        return value
+
+
+class CodePatch(BaseModel):
+    edits: list[CodeEdit] = Field(min_length=1, max_length=5)
     rationale: str = Field(default="", max_length=300)    # для лога
+
+
+class Patch(CodePatch):
+    edits: list[Edit] = Field(min_length=1, max_length=5)
 
 
 class Triage(BaseModel):

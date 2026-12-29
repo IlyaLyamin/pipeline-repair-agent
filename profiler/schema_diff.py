@@ -11,6 +11,18 @@ from sandbox.runner import RAW, ROOT
 from target.pipeline.load_sources import SOURCES
 
 
+def compare_headers(expected: dict[str, list[str]], current: dict[str, list[str]]) -> list[dict]:
+    """То же для любого пайплайна: заголовки CSV при удачном запуске и сейчас."""
+    changes = []
+    for file, columns in expected.items():
+        now = current.get(file, [])
+        missing = [column for column in columns if column not in now]
+        added = [column for column in now if column not in columns]
+        if missing or added:
+            changes.append({"table": file, "missing": missing, "added": added})
+    return changes
+
+
 def find_schema_changes(changed_data: Path) -> list[dict]:
     """Вернуть таблицы, у которых изменился набор колонок.
 

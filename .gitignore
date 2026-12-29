@@ -8,3 +8,8 @@ runs/*
 # Инциденты генерируются заново, test-поломки не публикуем до конца эксперимента.
 chaos/incidents/
 chaos/catalog_test.yaml
+# Состояние приложения и данные примеров.
+app_data/
+demo/*/data/
+*.duckdb
+*.duckdb.wal

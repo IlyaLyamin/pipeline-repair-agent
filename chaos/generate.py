@@ -10,7 +10,6 @@ chaos/catalog_test.yaml   test-поломки, только у участник�
 broken/ (сломанный пайплайн), data/ (изменённые CSV), run.log и report.json.
 """
 
-import json
 import shutil
 import sys
 import tempfile
@@ -24,7 +23,7 @@ import yaml
 
 from agent.schemas import Edit, Patch
 from chaos.operators import change_code, change_data
-from oracle.hashing import hash_run
+from oracle.check import matches_reference
 from profiler.stats import RESULT_TABLES
 from sandbox.runner import RAW, run_checks
 
@@ -48,13 +47,6 @@ def reference_patch(entry: dict) -> Patch | None:
     return Patch(
         edits=[{**e, "search": e["replace"], "replace": e["search"]} for e in entry["code"]]
     )
-
-
-def matches_reference(out: Path) -> bool:
-    """Скрытая проверка: таблицы результата совпали с эталонными."""
-    reference = json.loads((ROOT / "oracle" / "reference_hashes.json").read_text(encoding="utf-8"))
-    hashes = hash_run(out)
-    return all(hashes.get(table) == reference[table] for table in RESULT_TABLES)
 
 
 def build(entry: dict) -> tuple[bool, str]:
