@@ -1,9 +1,9 @@
 """Патч по готовому диагнозу: один запрос к модели на попытку."""
 
-from agent.context import Context, fix_messages, focus_files
+from agent.context import Context, allowed_files, fix_messages, focus_files
 from agent.llm import JsonLLM
 from agent.memory import Attempt, describe_attempts, memory_files
-from agent.schemas import Diagnosis, Patch
+from agent.schemas import CodePatch, Diagnosis, Patch
 
 
 def propose(
@@ -13,12 +13,20 @@ def propose(
     llm: JsonLLM,
     iteration: int,
     files: list[str] | None = None,
-) -> tuple[Patch | None, list[dict], dict]:
+) -> tuple[CodePatch | None, list[dict], dict]:
     """Предложить патч. Возвращает патч или None, промпт и метаданные вызова."""
     files = files or focus_files(context, diagnosis, memory_files(attempts))
+    # Код шагов короткий: фиксеру отдаём весь пайплайн, иначе слабая модель правит
+    # не тот файл. Загрузку данных не показываем, её всё равно нельзя править.
+    editable = allowed_files(context) or [
+        name for name in context.code if not name.endswith("load_sources.py")
+    ]
+    files = [*files, *(name for name in editable if name not in files)]
     messages, parts = fix_messages(diagnosis, context, describe_attempts(attempts), files)
+    # В приложении имена файлов любые: путь проверяет политика, а не схема ответа.
+    answer_cls = CodePatch if context.project else Patch
     patch, meta = llm.ask(
-        Patch,
+        answer_cls,
         messages,
         incident_id=context.incident.name,
         iteration=iteration,

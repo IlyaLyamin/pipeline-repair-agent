@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 
 from agent.schemas import Patch
 
-MAX_ATTEMPTS = 5
+MAX_ATTEMPTS = 3
 
 
 @dataclass

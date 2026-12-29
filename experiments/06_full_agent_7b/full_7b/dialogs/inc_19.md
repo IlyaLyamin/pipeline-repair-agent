@@ -1,0 +1,74 @@
+## диагноз 1
+
+Ты ищешь причину поломки пайплайна обработки данных.
+
+На входе: лог падения, отчёт проверки (этап, текст ошибки, отклонения) и код шагов пайплайна.
+Верни JSON с полями category, file, line_start, line_end, root_cause, confidence, recoverable.
+
+category выбирай из списка:
+- schema_drift: колонку переименовали или удалили, запрос читает старое имя;
+- type_format: значение приходит в другом формате, например "58,90" вместо "58.90";
+- nulls: в данных появились пустые значения там, где их быть не должно;
+- join_fanout: соединение размножило строки, число строк выросло;
+- filter_time: условие по дате или времени отбрасывает не те строки;
+- silent_logic: пайплайн не падает, но считает неверно;
+- unrecoverable: поломка не в коде, починить правкой шага нельзя.
+
+Файлы шагов написаны на SQL внутри con.execute, поэтому причина почти всегда в SQL, а не в Python.
+Номер строки в traceback указывает на вызов con.execute, а не на место ошибки в запросе:
+ориентируйся на текст ошибки и на запрос целиком.
+
+file указывай путём от корня пайплайна: pipeline/stg_items.py.
+line_start и line_end бери по коду файла, который тебе дан, с 1.
+Если поломка не в коде или назвать файл и строки нельзя, поставь recoverable=false,
+а file, line_start и line_end оставь null.
+root_cause: одна фраза до 300 символов, что именно сломалось.
+confidence: от 0 до 1, насколько ты уверен.
+
+Что известно без модели:
+{"step": "stg_orders", "exception_type": "SilentAnomaly", "file": "pipeline/stg_orders.py", "line": null, "class_candidates": ["join_fanout", "filter_time", "silent_logic"]}
+
+Лог падения:
+[step] load_sources: start
+[step] load_sources: ok
+[step] stg_orders: start
+[step] stg_orders: ok
+[step] stg_items: start
+[step] stg_items: ok
+[step] mart_daily_category_revenue: start
+[step] mart_daily_category_revenue: ok
+
+
+Отчёт проверки:
+{"failed_stage": "checks", "error_excerpt": "", "anomalies": [{"table": "stg_orders", "column": null, "metric": "row_count", "baseline": 96000.0, "current": 2963.0}, {"table": "mart_daily_category_revenue", "column": null, "metric": "row_count", "baseline": 19000.0, "current": 1948.0}, {"table": "mart_daily_category_revenue", "column": "items_count", "metric": "sum", "baseline": 110000.0, "current": 2453.0}, {"table": "mart_daily_category_revenue", "column": "revenue", "metric": "sum", "baseline": 13000000.0, "current": 370145.59}]}
+
+Порядок шагов:
+1. load_sources
+2. stg_orders <- здесь поломка
+3. stg_items
+4. mart_daily_category_revenue
+
+Код пайплайна:
+=== pipeline/stg_orders.py ===
+"""Шаг 2: очищенные заказы. Одна строка = один доставленный заказ."""
+
+import duckdb
+
+
+def run(con: duckdb.DuckDBPyConnection) -> None:
+    con.execute("""
+        CREATE OR REPLACE TABLE stg_orders AS
+        SELECT
+            order_id,
+            order_status,
+            CAST(order_purchase_timestamp AS TIMESTAMP) AS order_purchase_timestamp,
+            CAST(order_purchase_timestamp AS DATE) AS order_date
+        FROM raw_orders
+        WHERE order_status <> 'delivered'
+    """)
+
+
+Формат ответа:
+{"category": "schema_drift|type_format|nulls|join_fanout|filter_time|silent_logic|unrecoverable", "file": "pipeline/stg_items.py", "line_start": 1, "line_end": 1, "root_cause": "что сломалось", "confidence": 0.0, "recoverable": true}
+
+Починка невозможна правкой шага: эскалация.

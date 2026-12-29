@@ -116,7 +116,7 @@ def test_escalates_when_diagnosis_unrecoverable(incident, run_dir):
     assert record["failed_stages"] == []
 
 
-def test_gives_up_after_five_attempts(incident, run_dir):
+def test_gives_up_after_all_attempts(incident, run_dir):
     # Второй диагноз тоже нужен: после двух неудач агент меняет гипотезу.
     answers = [DIAG, patch(1), patch(2), DIAG, patch(3), patch(4), patch(5)]
     _, llm = make_llm(run_dir, answers)
@@ -128,7 +128,7 @@ def test_gives_up_after_five_attempts(incident, run_dir):
 
 
 def test_repeat_is_counted_and_not_verified(incident, run_dir):
-    answers = [DIAG, patch(1), patch(1), DIAG, patch(2), patch(2), patch(3)]
+    answers = [DIAG, patch(1), patch(1), DIAG, patch(2)]
     _, llm = make_llm(run_dir, answers)
     verified = []
 
@@ -137,10 +137,10 @@ def test_repeat_is_counted_and_not_verified(incident, run_dir):
         return VerifierReport(visible_pass=False, failed_stage="tests", error_excerpt="тест упал")
 
     record = solve(incident, run_dir, "fake", llm=llm, verify_fn=counting)
-    assert record["repeats"] == 2
+    assert record["repeats"] == 1
     assert record["iterations"] == MAX_ATTEMPTS
     # Повтор не проверяли: verify() звали только для новых патчей.
-    assert verified == [patch(1)["edits"][0]["search"], patch(2)["edits"][0]["search"], patch(3)["edits"][0]["search"]]
+    assert verified == [patch(1)["edits"][0]["search"], patch(2)["edits"][0]["search"]]
     assert record["failed_stages"] == ["tests"] * len(verified)
 
 
@@ -181,3 +181,19 @@ def test_diagnose_rows_have_no_fix_iteration_gap(incident, run_dir):
     rows = [json.loads(line) for line in (run_dir / "llm_calls.jsonl").read_text().splitlines()]
     iterations = [row["iteration"] for row in rows if row["stage"] == "fix"]
     assert iterations == [1, 2, 3]
+
+def test_false_recoverable_is_not_escalated_for_fixable_class(incident, run_dir):
+    # Слабая модель ставит recoverable=false на исправимой поломке: пробуем патч.
+    unsure = dict(DIAG, recoverable=False)
+    _, llm = make_llm(run_dir, [unsure, patch(1)])
+    record = solve(incident, run_dir, "fake", llm=llm, verify_fn=pass_on_second)
+    assert record["outcome"] == "fixed"
+    assert record["iterations"] == 1
+
+
+def test_fixer_sees_whole_pipeline(incident, run_dir):
+    _, llm = make_llm(run_dir, [DIAG, patch(1)])
+    solve(incident, run_dir, "fake", llm=llm, verify_fn=pass_on_second)
+    dialog = (run_dir / "dialogs" / "inc_06.md").read_text(encoding="utf-8")
+    assert "pipeline/stg_items.py" in dialog
+    assert "pipeline/stg_orders.py" in dialog

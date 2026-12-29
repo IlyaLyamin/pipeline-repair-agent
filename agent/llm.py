@@ -205,7 +205,8 @@ class JsonLLM:
                 output_tokens=stats.get("eval_count"),
                 done_reason=stats.get("done_reason"),
                 context_tokens=split_tokens(parts, prompt_tokens),
-                valid_json=parsed is not None, from_cache=False, error=error,
+                # error — только сбой запроса или таймаут; неверный формат виден в valid_json.
+                valid_json=parsed is not None, from_cache=False, error=None,
             )
             if parsed is not None:
                 if self.cache:
@@ -219,9 +220,23 @@ class JsonLLM:
         return None, meta
 
     @staticmethod
-    def _parse(answer_cls: type[BaseModel], text: str) -> BaseModel | None:
+    def _trim(text: str) -> str:
+        """Пояснение в правке ограничено 300 символами: режем его, а не бракуем ответ целиком."""
+        if '"rationale"' not in text:
+            return text
         try:
-            return answer_cls.model_validate_json(text)
+            payload = json.loads(text)
+        except (ValueError, TypeError):
+            return text
+        if isinstance(payload, dict) and isinstance(payload.get("rationale"), str):
+            payload["rationale"] = payload["rationale"][:300]
+            return json.dumps(payload, ensure_ascii=False)
+        return text
+
+    @classmethod
+    def _parse(cls, answer_cls: type[BaseModel], text: str) -> BaseModel | None:
+        try:
+            return answer_cls.model_validate_json(cls._trim(text))
         except ValidationError:
             return None
         except ValueError:

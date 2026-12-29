@@ -66,7 +66,8 @@ def test_invalid_answer_gets_one_retry(tmp_path):
     assert "не прошёл проверку" in chat.calls[1][-1]["content"]
 
     first, second = read_log(tmp_path)
-    assert first["valid_json"] is False and first["error"]
+    # error только про сбой запроса: неверный формат виден в valid_json.
+    assert first["valid_json"] is False and first["error"] is None
     assert second["valid_json"] is True
 
 
@@ -146,3 +147,19 @@ def test_can_think_is_false_for_coder_model(monkeypatch):
     can_think.cache_clear()
     assert can_think("qwen2.5-coder:3b") is False
     can_think.cache_clear()
+
+def test_long_rationale_is_trimmed_not_rejected(tmp_path):
+    long_patch = json.dumps({
+        "edits": [{"file": "pipeline/stg_items.py", "search": "a", "replace": "b"}],
+        "rationale": "очень длинное пояснение " * 30,
+    })
+    chat, llm = make(tmp_path, [long_patch])
+    from agent.schemas import Patch
+
+    patch, meta = llm.ask(
+        Patch, [{"role": "user", "content": "почини"}],
+        incident_id="inc_01", iteration=1, stage="fix",
+    )
+    assert patch is not None and len(chat.calls) == 1
+    assert len(patch.rationale) == 300
+    assert meta["valid_json"] is True
