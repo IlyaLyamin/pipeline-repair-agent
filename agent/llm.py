@@ -17,6 +17,7 @@ from pydantic import BaseModel, ValidationError
 MODEL = os.environ.get("OLLAMA_MODEL", "qwen2.5-coder:7b")
 NUM_CTX = int(os.environ.get("OLLAMA_NUM_CTX", "8192"))
 NUM_PREDICT = int(os.environ.get("OLLAMA_NUM_PREDICT", "700"))
+TIMEOUT = 300  # секунд на один запрос: если пропала связь с сервером, не ждём вечно
 
 # Ключи разбивки входа: из чего собран промпт (METRICS_LOG.md, раздел context_tokens).
 PARTS = ("rules", "log", "report", "schema", "code", "memory")
@@ -58,27 +59,36 @@ def ollama_chat(
     ttft = None
     parts: list[str] = []
     last: object = {}
-    for chunk in ollama.chat(
-        model=model,
-        messages=messages,
-        format=schema or "json",
-        think=think,
-        options={"temperature": 0, "num_ctx": num_ctx, "num_predict": num_predict},
-        stream=True,
-    ):
-        last = chunk
-        message = _field(chunk, "message") or {}
-        piece = _field(message, "content") or ""
-        if piece and ttft is None:
-            ttft = (time.perf_counter() - start) * 1000
-        parts.append(piece)
+    looped = False
+    try:
+        for chunk in ollama.Client(timeout=TIMEOUT).chat(
+            model=model,
+            messages=messages,
+            format=schema or "json",
+            think=think,
+            options={"temperature": 0, "num_ctx": num_ctx, "num_predict": num_predict},
+            stream=True,
+            keep_alive="30m",
+        ):
+            last = chunk
+            message = _field(chunk, "message") or {}
+            piece = _field(message, "content") or ""
+            if piece and ttft is None:
+                ttft = (time.perf_counter() - start) * 1000
+            parts.append(piece)
+    except ollama.ResponseError as error:
+        # Маленькая модель зациклилась, и Ollama оборвала ответ. Это негодный ответ, а не сбой:
+        # дальше сработает обычный повтор, поломка не пропадёт.
+        if "token repeat limit" not in str(error):
+            raise
+        looped = True
     stats = {
         "load_duration": _field(last, "load_duration"),
         "prompt_eval_duration": _field(last, "prompt_eval_duration"),
         "eval_duration": _field(last, "eval_duration"),
         "prompt_eval_count": _field(last, "prompt_eval_count"),
         "eval_count": _field(last, "eval_count"),
-        "done_reason": _field(last, "done_reason"),
+        "done_reason": "repeat" if looped else _field(last, "done_reason"),
     }
     return "".join(parts), stats, ttft
 
@@ -206,7 +216,9 @@ class JsonLLM:
                 done_reason=stats.get("done_reason"),
                 context_tokens=split_tokens(parts, prompt_tokens),
                 # error — только сбой запроса или таймаут; неверный формат виден в valid_json.
-                valid_json=parsed is not None, from_cache=False, error=None,
+                # У оборванного ответа Ollama не отдаёт счётчики токенов, поэтому это тоже сбой.
+                valid_json=parsed is not None, from_cache=False,
+                error="модель зациклилась" if stats.get("done_reason") == "repeat" else None,
             )
             if parsed is not None:
                 if self.cache:

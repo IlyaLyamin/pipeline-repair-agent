@@ -28,7 +28,7 @@
 | `eval_ms` | генерация ответа | `eval_duration` / 1e6 |
 | `prompt_tokens` | токены на входе | `prompt_eval_count` |
 | `output_tokens` | токены на выходе | `eval_count` |
-| `done_reason` | `stop` или `length` (ответ обрезан по лимиту) | `done_reason` |
+| `done_reason` | `stop`, `length` (ответ обрезан по лимиту) или `repeat` (модель зациклилась, Ollama оборвала ответ) | `done_reason` |
 | `context_tokens` | из чего состоит вход, см. ниже | `split_tokens` в `agent/simple.py` |
 | `valid_json` | ответ прошёл проверку схемой | Pydantic |
 | `from_cache` | ответ взят из нашего кэша, модель не вызывалась | `llm.py` |

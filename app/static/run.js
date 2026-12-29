@@ -53,6 +53,14 @@ function headline(run, settings) {
   return [failed ? `Упал «${label(settings, failed.file)}»` : "Не прошли тесты", line];
 }
 
+const callName = (call) => call.stage === "diagnose" ? "Диагноз" : `Попытка ${call.iteration}`;
+
+// Из лога берём строку с самой ошибкой, а не подчёркивание ^^^ под кодом.
+const errorLine = (log) => {
+  const lines = log.split("\n").filter((l) => /[^\s^~]/.test(l));
+  return lines.findLast((l) => /^[\w.]*(Error|Exception)\b/.test(l)) ?? lines.at(-1) ?? "";
+};
+
 function agentSteps(repair) {
   const steps = [];
   const last = repair.events.at(-1)?.time;
@@ -62,7 +70,11 @@ function agentSteps(repair) {
     const next = repair.events[i + 1];
     const spent = next ? seconds((next.time - e.time) * 1000) : live && e.time === last ? html`<span data-since="${e.time}"></span>` : "";
     if (e.kind === "loading") add(next ? "ok" : live ? "running" : "failed", next ? "Модель загружена" : "Загружаю модель", "", spent);
-    if (e.kind === "ask" && !next) add(live ? "running" : "failed", `Попытка ${e.iteration}: модель ищет причину`, "", spent);
+    if (e.kind === "ask" && !next) add(live ? "running" : "failed", e.stage === "diagnose" ? "Модель ищет причину" : `Попытка ${e.iteration}: модель пишет правку`, "", spent);
+    if (e.kind === "diagnosis") {
+      const asked = repair.events[i - 1];
+      add(e.can_fix ? "ok" : "anomaly", html`Диагноз: ${e.reason}`, e.category ? html`<div class="soft small">${CLASSES[e.category] ?? e.category}</div>` : "", asked ? seconds((e.time - asked.time) * 1000) : "");
+    }
     if (e.kind === "bad_answer") add("failed", `Попытка ${e.iteration}: ответ не по формату`);
     if (e.kind === "answer") {
       const asked = repair.events[i - 1];
@@ -72,7 +84,7 @@ function agentSteps(repair) {
     if (e.kind === "repeat") add("failed", `Такая же правка, как в попытке ${e.repeat_of}, второй раз не проверяю`);
     if (e.kind === "verified") {
       const r = e.report, bad = r.failed_stage;
-      const why = bad ? (r.policy_violations[0] ?? (r.anomalies.length ? `${plural(r.anomalies.length, "отклонение", "отклонения", "отклонений")} от нормы` : r.error_excerpt.split("\n").filter((l) => l.trim()).at(-1))) : "";
+      const why = bad ? (r.policy_violations[0] ?? (r.anomalies.length ? `${plural(r.anomalies.length, "отклонение", "отклонения", "отклонений")} от нормы` : errorLine(r.error_excerpt))) : "";
       add(bad ? "failed" : "ok", bad ? `Правка не прошла: ${STAGES[bad].toLowerCase()}` : "Правка прошла проверку на копии",
         html`${why ? html`<div class="error-line">${why}</div>` : ""}<div class="stages">${Object.entries(e.stage_ms).map(([k, ms]) => html`<span class="${k === bad ? "bad" : ""}">${STAGES[k]} ${seconds(ms)}</span>`)}</div>`,
         seconds(Object.values(e.stage_ms).reduce((a, b) => a + b, 0)));
@@ -115,10 +127,10 @@ function modelNumbers(r) {
   const m = { name: r.model.title, ...r.metrics };
   return html`<div class="stack" style="gap:24px">
     <div class="stack"><h3>На что ушло время</h3>${stacked([{ name: seconds(m.total.p50 === null ? null : m.total.p50 * 1000), values: m.shares, note: "" }], SHARES, (v) => percent(v))}${legend(SHARES)}</div>
-    <div class="stack"><h3>Чем занят контекст, токенов на запрос</h3>${stacked(r.calls.filter((c) => c.context_tokens).map((c) => ({ name: `Попытка ${c.iteration}`, note: number(c.prompt_tokens + c.output_tokens), values: { ...c.context_tokens, output: c.output_tokens, free: c.num_ctx - c.prompt_tokens - c.output_tokens } })), CONTEXT, (v, s) => `${number(v)} (${percent(s, 1)})`)}${legend(CONTEXT)}
+    <div class="stack"><h3>Чем занят контекст, токенов на запрос</h3>${stacked(r.calls.filter((c) => c.context_tokens).map((c) => ({ name: callName(c), note: number(c.prompt_tokens + c.output_tokens), values: { ...c.context_tokens, output: c.output_tokens, free: c.num_ctx - c.prompt_tokens - c.output_tokens } })), CONTEXT, (v, s) => `${number(v)} (${percent(s, 1)})`)}${legend(CONTEXT)}
       <p class="soft small">Части входа это оценка по длине текста, ответ и свободное место точные.</p></div>
-    <div class="stack"><h3>По запросам</h3><div class="scroll"><table class="data"><thead><tr><th>Попытка</th><th class="r">До первого токена</th><th class="r">Весь запрос</th><th class="r">Загрузка</th><th class="r">Чтение входа</th><th class="r">Генерация</th><th class="r">Вход</th><th class="r">Выход</th><th class="r">Формат</th></tr></thead>
-      <tbody>${r.calls.map((c) => html`<tr><td>${c.iteration}</td><td class="r">${seconds(c.ttft_ms)}</td><td class="r">${seconds(c.e2e_ms)}</td><td class="r">${seconds(c.load_ms)}</td><td class="r">${seconds(c.prompt_eval_ms)}</td><td class="r">${seconds(c.eval_ms)}</td><td class="r">${number(c.prompt_tokens)}</td><td class="r">${number(c.output_tokens)}</td><td class="r">${c.valid_json ? "верный" : html`<span class="bad">нет</span>`}</td></tr>`)}</tbody></table></div></div>
+    <div class="stack"><h3>По запросам</h3><div class="scroll"><table class="data"><thead><tr><th>Запрос</th><th class="r">До первого токена</th><th class="r">Весь запрос</th><th class="r">Загрузка</th><th class="r">Чтение входа</th><th class="r">Генерация</th><th class="r">Вход</th><th class="r">Выход</th><th class="r">Формат</th></tr></thead>
+      <tbody>${r.calls.map((c) => html`<tr><td>${callName(c)}</td><td class="r">${seconds(c.ttft_ms)}</td><td class="r">${seconds(c.e2e_ms)}</td><td class="r">${seconds(c.load_ms)}</td><td class="r">${seconds(c.prompt_eval_ms)}</td><td class="r">${seconds(c.eval_ms)}</td><td class="r">${number(c.prompt_tokens)}</td><td class="r">${number(c.output_tokens)}</td><td class="r">${c.valid_json ? "верный" : html`<span class="bad">нет</span>`}</td></tr>`)}</tbody></table></div></div>
     <div class="stack"><h3>Все показатели</h3>${numbersTable([m])}</div>
     <div class="stack"><h3>Состав контекста</h3>${contextTable([m])}</div>
     <div><button class="btn" data-act="dialog">Открыть переписку с моделью</button></div></div>`;

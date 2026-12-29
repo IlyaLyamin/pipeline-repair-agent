@@ -2,7 +2,8 @@
 
 import json
 
-from agent.context import load
+from agent.context import PROJECT_RULES, describe_changes, load, read_prompt
+from agent.diagnostician import diagnose
 from agent.fake_llm import FakeChat
 from agent.fixer import propose
 from agent.llm import JsonLLM
@@ -86,5 +87,56 @@ def test_events_go_to_app(tmp_path):
         verify_fn=lambda inc, patch: VerifierReport(visible_pass=True, stage_ms={"checks": 1.0}),
         on_event=lambda kind, **data: events.append((kind, data)),
     )
-    assert [kind for kind, _ in events] == ["diagnosis", "answer", "verified"]
-    assert events[-1][1]["passed"] is True
+    assert [kind for kind, _ in events] == ["ask", "diagnosis", "ask", "answer", "verified"]
+    by_kind = dict(events)
+    # Эти поля читает app/static/run.js, без них страница запуска не нарисуется.
+    assert by_kind["diagnosis"]["reason"] == DIAGNOSIS["root_cause"]
+    assert by_kind["answer"]["can_fix"] is True and by_kind["answer"]["reason"]
+    assert by_kind["verified"]["report"]["failed_stage"] is None
+    assert by_kind["verified"]["stage_ms"] == {"checks": 1.0}
+
+
+def test_diagnosis_keeps_file_name_of_project(tmp_path):
+    llm = JsonLLM(tmp_path / "run", "trial", chat=FakeChat([json.dumps(DIAGNOSIS)]))
+    diagnosis, note, messages = diagnose(load(make_project(tmp_path)), llm)
+    assert diagnosis.file == "build_mart.py" and note == ""
+    assert "pipeline/" not in messages[0]["content"]
+
+
+def test_model_sees_why_policy_rejected_patch(tmp_path):
+    chat = FakeChat([json.dumps(DIAGNOSIS), json.dumps(ANSWER), json.dumps(ANSWER)])
+    llm = JsonLLM(tmp_path / "run", "trial", chat=chat)
+    rejected = VerifierReport(
+        visible_pass=False, failed_stage="policy", policy_violations=["этот файл менять нельзя"]
+    )
+    events = []
+    solve(
+        make_project(tmp_path),
+        tmp_path / "run",
+        "test-model",
+        llm=llm,
+        verify_fn=lambda inc, patch: rejected,
+        on_event=lambda kind, **data: events.append((kind, data)),
+    )
+    assert "этот файл менять нельзя" in str(chat.calls[2])
+    assert dict(events)["repeat"]["repeat_of"] == 1
+
+
+def test_lost_column_is_not_called_net(tmp_path):
+    incident = make_project(tmp_path)
+    (incident / "broken" / "orders.csv").write_text("id\n1\n", encoding="utf-8")
+    text = describe_changes(load(incident))
+    assert "пропали колонки amount; новых колонок нет" in text
+
+
+def test_crash_triage_finds_project_script(tmp_path):
+    incident = make_project(tmp_path)
+    log = 'File "build_mart.py", line 4, in <module>\n_duckdb.BinderException: Binder Error: no'
+    (incident / "run.log").write_text(log, encoding="utf-8")
+    triage = triage_from_incident(incident)
+    assert (triage.file, triage.line) == ("build_mart.py", 4)
+
+
+def test_project_rules_match_prompts():
+    prompts = read_prompt("diagnose") + read_prompt("fix")
+    assert all(old in prompts for old in PROJECT_RULES)

@@ -411,8 +411,13 @@ def can_auto_apply(settings: PipelineSettings, repair: dict) -> bool:
 
 
 def last_reason(folder: Path) -> str:
-    answers = [e for e in storage.read_lines(folder / "events.jsonl") if e["kind"] == "answer"]
-    return answers[-1]["reason"] if answers else ""
+    """Причина поломки: из диагноза, а если агент его не ставит, из последнего ответа."""
+    events = storage.read_lines(folder / "events.jsonl")
+    for kind in ("diagnosis", "answer"):
+        reasons = [e.get("reason") for e in events if e["kind"] == kind and e.get("reason")]
+        if reasons:
+            return reasons[-1]
+    return ""
 
 
 def explain(log: Path, model: dict) -> str:

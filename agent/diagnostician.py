@@ -108,4 +108,4 @@ def diagnose(
     problem = check(answer, context)
     if problem:
         return from_triage(context), problem, messages
-    return answer.model_copy(update={"file": normalize_file(answer.file)}), "", messages
+    return answer.model_copy(update={"file": normalize_file(answer.file, context.project)}), "", messages

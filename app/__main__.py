@@ -1,7 +1,8 @@
 """Запуск приложения: python -m app
 
 По умолчанию http://127.0.0.1:8765, другой порт: python -m app --port 9000
-Свой агент: python -m app --agent agent.<модуль>, в нём нужны solve(...) и NUM_CTX.
+Простой агент для сравнения: python -m app --agent agent.simple
+Так же подключается любой другой модуль, в нём нужны solve(...) и NUM_CTX.
 """
 
 import argparse
@@ -15,7 +16,7 @@ from app.server import Handler, Server
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=8765)
-    parser.add_argument("--agent", default="agent.simple")
+    parser.add_argument("--agent", default="agent.orchestrator")
     parser.add_argument("--no-browser", action="store_true", help="не открывать страницу")
     args = parser.parse_args()
     os.environ["PIPELINE_AGENT"] = args.agent

@@ -8,7 +8,8 @@
 ```
 
 Откроется http://127.0.0.1:8765. Остановить: Ctrl+C. Другой порт: `--port 8800`.
-Другой агент: `--agent agent.<модуль>`.
+Работает основной агент `agent.orchestrator`: сначала ставит диагноз, потом
+пишет правку, до 5 попыток. Простой агент для сравнения: `--agent agent.simple`.
 
 ## Как подключить свой пайплайн
 
@@ -75,8 +76,18 @@ ssh -N -L 11435:localhost:11434 -p <порт> root@<адрес>
 
 ## Для своего агента
 
-Агент это модуль с `NUM_CTX` и функцией `solve(incident, run_dir, model, on_event=None)`.
+Подключается через `--agent agent.<модуль>`. Нужны `NUM_CTX` и функция
+`solve(incident, run_dir, model, on_event=None)`.
 В папке инцидента лежат `broken/`, `data/`, `report.json`, а для пайплайна из приложения ещё
-`project.json`. Через `on_event` агент сообщает о ходе работы, это показывается на экране.
+`project.json`. Через `on_event` агент сообщает о ходе работы, это показывается на экране:
 
-Проверить код: `.\.venv\Scripts\python.exe -m pytest tests`.
+| Событие | Поля, кроме `iteration` |
+|---|---|
+| `ask` | `stage`: `diagnose` или `fix`, можно не передавать |
+| `diagnosis` | `reason`, `category`, `can_fix` |
+| `answer` | `reason`, `category`, `can_fix`, `edits` |
+| `verified` | `report` (весь `VerifierReport`), `stage_ms` |
+| `repeat` | `repeat_of`: номер попытки с такой же правкой |
+| `bad_answer` | `problem` |
+
+Проверить код: `.\.venv\Scripts\python.exe -m pytest tests agent/tests`.
