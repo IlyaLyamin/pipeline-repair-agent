@@ -1,11 +1,20 @@
 # Pipeline Repair
 
+**[Research and results](docs/RESEARCH.md)** · **[User guide](docs/USER_GUIDE.md)** · [Download](https://github.com/IlyaLyamin/pipeline-repair-agent/releases)
+
 A local AI agent that fixes broken data pipelines. The app runs your Python scripts, notices crashes
 and unexpected changes in the data, and asks a model to find the cause and propose a fix. Every fix is
 first tested on a copy of your folder and database, and reaches your code after you approve it.
 
 The model runs through [Ollama](https://ollama.com) on your computer, so your code and data are not
 sent anywhere.
+
+![A proposed fix in the app](docs/images/app-fix.png)
+
+**How well it works.** We tested the agent on 22 breakages it was not tuned on. With Qwen4 35B it
+correctly fixed 11 of the 18 that code can fix, and handed all 4 unfixable ones to a human. 3 of its 14
+accepted fixes were wrong, so read each fix before you apply it. The 7B model fixed 1 of 18.
+[Full results](docs/RESEARCH.md).
 
 ## Installation
 
@@ -89,7 +98,7 @@ What your scripts need:
 - Scripts run from the pipeline folder, so use file and database paths relative to it.
 - If the database is outside that folder, read its path from the `PIPELINE_DB` environment variable.
 
-More about settings and how fixes are checked: [docs/APP.md](docs/APP.md) (in Russian).
+Every setting, scheduled runs, larger models and troubleshooting: [user guide](docs/USER_GUIDE.md).
 
 ## Limitations
 
