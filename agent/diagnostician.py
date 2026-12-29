@@ -5,23 +5,24 @@ Grounding здесь в том, что файл существует в слом
 берём диагноз из Triage: он построен по логу и не может указывать в пустоту.
 """
 
-from agent.context import Context, diagnose_messages, file_lines
+from agent.context import Context, allowed_files, diagnose_messages, file_lines
 from agent.llm import JsonLLM
 from agent.schemas import Diagnosis
+from sandbox.project import Project
 
 PROTECTED = "pipeline/load_sources.py"
 ROOT_NOTE = "Ответ не прошёл проверку"
 
 
-def normalize_file(value: str | None) -> str | None:
-    """Привести путь модели к виду pipeline/<имя>.py."""
+def normalize_file(value: str | None, project: Project | None = None) -> str | None:
+    """Привести путь модели к имени файла: pipeline/<имя>.py или путь от папки проекта."""
     if not value:
         return None
     path = value.strip().replace("\\", "/")
     for prefix in ("./", "target/", "broken/"):
         while path.startswith(prefix):
             path = path[len(prefix):]
-    if "/" not in path:
+    if "/" not in path and not project:
         path = f"pipeline/{path}"
     return path
 
@@ -30,11 +31,12 @@ def check(diagnosis: Diagnosis, context: Context) -> str:
     """Пустая строка: диагноз можно использовать. Иначе текст, что не сошлось."""
     if not diagnosis.recoverable:
         return ""
-    file = normalize_file(diagnosis.file)
+    file = normalize_file(diagnosis.file, context.project)
     if file is None or file not in context.code:
         return f"{ROOT_NOTE}: файла {diagnosis.file} нет в пайплайне"
-    if file == PROTECTED:
-        return f"{ROOT_NOTE}: {PROTECTED} менять нельзя, ищи причину в другом шаге"
+    allowed = allowed_files(context)
+    if (allowed and file not in allowed) or (not allowed and file == PROTECTED):
+        return f"{ROOT_NOTE}: {file} менять нельзя, ищи причину в другом шаге"
     total = file_lines(context.incident, file)
     last = diagnosis.line_end or diagnosis.line_start or 0
     if last > total:
@@ -48,7 +50,7 @@ def from_triage(context: Context) -> Diagnosis | None:
     if not candidates:
         return None
     category = candidates[0]
-    file = normalize_file(context.triage.file)
+    file = normalize_file(context.triage.file, context.project)
     if category == "unrecoverable" or file not in context.code:
         return Diagnosis(
             category="unrecoverable" if category == "unrecoverable" else category,

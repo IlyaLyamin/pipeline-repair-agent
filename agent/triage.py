@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 
 from agent.schemas import Triage
+from sandbox.project import Project, load_project
 
 # Регулярка участника A: имя класса приходит с точкой, например _duckdb.ConversionException.
 EXC = re.compile(r"^(?:[\w.]+\.)?(?P<type>\w+(?:Error|Exception)):\s*(?P<msg>.*)$", re.MULTILINE)
@@ -69,13 +70,33 @@ def _step_from_file(path: str | None) -> str | None:
     return Path(path).stem
 
 
+def _script_of_table(project: Project | None, tables: list[str], code: Path | None) -> str | None:
+    """Какой скрипт проекта меняет таблицу с аномалией: имена файлов у проекта любые."""
+    if not project or not tables:
+        return None
+    for name in project.settings.editable:
+        try:
+            text = ((code or Path()) / name).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for table in tables:
+            if re.search(rf"(?<!\w){re.escape(table)}(?!\w)", text, re.IGNORECASE):
+                return name
+    return project.settings.editable[0] if project.settings.editable else None
+
+
 def _add(candidates: list[str], values) -> None:
     for value in values:
         if value and value not in candidates:
             candidates.append(value)
 
 
-def triage_from_text(log: str, report: dict | None = None) -> Triage:
+def triage_from_text(
+    log: str,
+    report: dict | None = None,
+    project: Project | None = None,
+    code: Path | None = None,
+) -> Triage:
     """Собрать Triage. report нужен для тихих поломок, где traceback отсутствует."""
     candidates: list[str] = []
     report = report or {}
@@ -104,8 +125,13 @@ def triage_from_text(log: str, report: dict | None = None) -> Triage:
         table = next((name for name in tables if name not in RAW_TABLES), None)
         if table is None:
             table = next((RAW_CONSUMER[name] for name in tables if name in RAW_CONSUMER), None)
-        step = step or TABLE_STEP.get(table)
-        file = file or (f"pipeline/{step}.py" if step else None)
+        if project:
+            # У проекта таблицу ищут по коду: хардкод таблиц учебного пайплайна тут не годится.
+            file = file or _script_of_table(project, tables, code)
+            step = step or _step_from_file(file)
+        else:
+            step = step or TABLE_STEP.get(table)
+            file = file or (f"pipeline/{step}.py" if step else None)
 
     return Triage(
         step=step,
@@ -116,13 +142,14 @@ def triage_from_text(log: str, report: dict | None = None) -> Triage:
     )
 
 
-def triage_from_incident(incident_dir: Path | str) -> Triage:
+def triage_from_incident(incident_dir: Path | str, project: Project | None = None) -> Triage:
     """Разобрать инцидент из папки: run.log и (если есть) report.json."""
     incident = Path(incident_dir)
+    project = project if project is not None else load_project(incident)
     log_path = incident / "run.log"
     log = log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else ""
     report_path = incident / "report.json"
     report = (
         json.loads(report_path.read_text(encoding="utf-8")) if report_path.exists() else None
     )
-    return triage_from_text(log, report)
+    return triage_from_text(log, report, project, Path(incident_dir) / "broken")

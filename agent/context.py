@@ -12,6 +12,8 @@ import yaml
 
 from agent.schemas import Triage
 from agent.triage import triage_from_incident
+from profiler.schema_diff import compare_headers
+from sandbox.project import Project, load_project, read_headers
 
 ROOT = Path(__file__).resolve().parents[1]
 PIPELINE_YAML = ROOT / "target" / "pipeline.yaml"
@@ -43,6 +45,7 @@ class Context:
     report: dict
     code: dict[str, str] = field(default_factory=dict)  # pipeline/<имя>.py -> текст
     steps: list[str] = field(default_factory=list)      # порядок шагов из pipeline.yaml
+    project: Project | None = None                      # поломка из приложения, если есть project.json
 
 
 def read_prompt(name: str) -> str:
@@ -66,19 +69,28 @@ def describe_report(report: dict) -> str:
     return json.dumps(short, ensure_ascii=False)
 
 
-def read_code(incident: Path) -> dict[str, str]:
-    """Код шагов из сломанной копии: ключи вида pipeline/stg_items.py."""
-    folder = Path(incident) / "broken" / "pipeline"
-    if not folder.is_dir():
-        return {}
+def read_code(incident: Path, project: Project | None = None) -> dict[str, str]:
+    """Код шагов из сломанной копии: ключи вида pipeline/stg_items.py.
+
+    У поломки из приложения имена файлов любые, поэтому берём их из настроек.
+    """
+    broken = Path(incident) / "broken"
+    if project:
+        names = [name for name in project.settings.editable if (broken / name).is_file()]
+    else:
+        folder = broken / "pipeline"
+        if not folder.is_dir():
+            return {}
+        names = [f"pipeline/{path.name}" for path in sorted(folder.glob("*.py"))]
     return {
-        f"pipeline/{path.name}": path.read_text(encoding="utf-8", errors="replace")
-        for path in sorted(folder.glob("*.py"))
+        name: (broken / name).read_text(encoding="utf-8", errors="replace") for name in names
     }
 
 
-def read_steps() -> list[str]:
-    """Порядок шагов из target/pipeline.yaml: по нему видно, кто чьи таблицы читает."""
+def read_steps(project: Project | None = None) -> list[str]:
+    """Порядок шагов: у проекта из настроек, у учебного пайплайна из pipeline.yaml."""
+    if project:
+        return [Path(task.file).stem for task in project.settings.tasks]
     try:
         data = yaml.safe_load(PIPELINE_YAML.read_text(encoding="utf-8")) or {}
     except (OSError, yaml.YAMLError):
@@ -97,14 +109,38 @@ def load(incident: Path, triage: Triage | None = None) -> Context:
             report = json.loads(report_path.read_text(encoding="utf-8"))
         except json.JSONDecodeError:
             report = {}
+    project = load_project(incident)
     return Context(
         incident=incident,
-        triage=triage or triage_from_incident(incident),
+        triage=triage or triage_from_incident(incident, project),
         log=tail(log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else "", LOG_LIMIT),
         report=report,
-        code=read_code(incident),
-        steps=read_steps(),
+        code=read_code(incident, project),
+        steps=read_steps(project),
+        project=project,
     )
+
+
+def describe_changes(context: Context) -> str:
+    """Какие колонки CSV пропали и появились. Только для поломок из приложения."""
+    if not context.project or not context.project.norm.headers:
+        return ""
+    changes = compare_headers(context.project.norm.headers, read_headers(context.incident / "broken"))
+    if not changes:
+        return ""
+    lines = [
+        f"{item['table']}: пропали {', '.join(item['missing']) or 'нет'}, "
+        f"появились {', '.join(item['added']) or 'нет'}"
+        for item in changes
+    ]
+    return "Изменения колонок в источнике:\n" + "\n".join(lines)
+
+
+def allowed_files(context: Context) -> list[str] | None:
+    """Какие файлы можно менять. None у учебного пайплайна: там закрыт только список PROTECTED."""
+    if context.project and context.project.settings.editable:
+        return [name for name in context.project.settings.editable if name in context.code]
+    return None
 
 
 def focus_files(context: Context, diagnosis=None, memory_files: list[str] | None = None) -> list[str]:
@@ -117,9 +153,12 @@ def focus_files(context: Context, diagnosis=None, memory_files: list[str] | None
     ):
         if candidate and candidate in context.code and candidate not in names:
             names.append(candidate)
+    allowed = allowed_files(context)
+    if allowed:
+        names = [name for name in names if name in allowed]
     if not names:
         # Шаг не определён: даём все файлы, кроме загрузки данных, иначе модель слепая.
-        names = [name for name in context.code if not name.endswith("load_sources.py")]
+        names = allowed or [name for name in context.code if not name.endswith("load_sources.py")]
     return names
 
 
@@ -127,7 +166,7 @@ def describe_pipeline(context: Context, files: list[str]) -> str:
     """Порядок шагов и то, какие таблицы делает каждый: связь между файлами."""
     lines = []
     for number, step in enumerate(context.steps, 1):
-        mark = " <- здесь поломка" if f"pipeline/{step}.py" in files else ""
+        mark = " <- здесь поломка" if any(Path(name).stem == step for name in files) else ""
         lines.append(f"{number}. {step}{mark}")
     return "\n".join(lines)
 
@@ -173,6 +212,7 @@ def diagnose_messages(context: Context) -> tuple[list[dict], dict[str, str]]:
         ("log", "Что известно без модели:\n" + describe_triage(context)),
         ("log", "Лог падения:\n" + context.log if context.log else ""),
         ("report", "Отчёт проверки:\n" + describe_report(context.report)),
+        ("report", describe_changes(context)),
         ("code", "Порядок шагов:\n" + describe_pipeline(context, files) + "\n\nКод пайплайна:\n" + code_text(context, files)),
         ("schema", "Формат ответа:\n" + DIAGNOSIS_SCHEMA),
     ]
@@ -186,6 +226,7 @@ def fix_messages(diagnosis, context: Context, memory: str, files: list[str]) -> 
         ("log", "Диагноз:\n" + json.dumps(diagnosis.model_dump(), ensure_ascii=False)),
         ("log", "Лог падения:\n" + context.log if context.log else ""),
         ("report", "Отчёт проверки:\n" + describe_report(context.report)),
+        ("report", describe_changes(context)),
         ("code", "Порядок шагов:\n" + describe_pipeline(context, files) + "\n\nКод пайплайна:\n" + code_text(context, files)),
         ("memory", memory),
         ("schema", "Формат ответа:\n" + PATCH_SCHEMA),

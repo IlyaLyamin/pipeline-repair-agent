@@ -7,6 +7,7 @@
 
 import json
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from agent.context import load
@@ -35,8 +36,12 @@ def solve(
     model: str,
     llm: JsonLLM | None = None,
     verify_fn=None,
+    on_event: Callable[..., None] = lambda kind, **data: None,
 ) -> dict:
-    """Починить одну поломку и дописать строку в incidents.jsonl. Возвращает эту строку."""
+    """Починить одну поломку и дописать строку в incidents.jsonl. Возвращает эту строку.
+
+    on_event зовём на каждом шаге: приложение рисует по нему ход работы, как в agent/simple.py.
+    """
     incident, run_dir = Path(incident), Path(run_dir)
     # Импорт внутри функции: тестам с подменённой проверкой duckdb не нужен.
     verify_fn = verify_fn or _default_verify()
@@ -65,11 +70,14 @@ def solve(
             avoid=tuple(rejected),
         )
         dialog.append(_section(f"диагноз {diagnosis_number}", messages[0]["content"], note))
+        on_event("diagnosis", iteration=diagnosis_number, answer=diagnosis.model_dump() if diagnosis else None)
         if diagnosis is None:
             outcome = "escalated"
             break
         category = diagnosis.category
-        if not diagnosis.recoverable:
+        # Сдаёмся сразу только на классе unrecoverable: слабые модели часто ставят
+        # recoverable=false на исправимых поломках, и попытку стоит потратить.
+        if not diagnosis.recoverable and diagnosis.category == "unrecoverable":
             outcome = "escalated"
             dialog.append("Починка невозможна правкой шага: эскалация.")
             break
@@ -87,13 +95,16 @@ def solve(
             )
             dialog.append(_section(f"попытка {iteration}", messages[0]["content"], ""))
             if patch is None:
+                on_event("bad_answer", iteration=iteration, problem=meta.get("error") or meta.get("text", ""))
                 attempts.append(
                     Attempt(patch=None, failed_stage="invalid_json", error=meta.get("text", ""))
                 )
                 continue
             last_patch = patch
+            on_event("answer", iteration=iteration, **patch.model_dump())
             if find_repeat(attempts, patch):
                 repeats += 1
+                on_event("repeat", iteration=iteration, patch=patch.model_dump())
                 attempts.append(
                     Attempt(patch=patch, failed_stage="repeat", error="такой патч уже был")
                 )
@@ -115,6 +126,7 @@ def solve(
                 )
             )
             dialog.append(f"Итог проверки: {report.failed_stage or 'проверки прошли'}.")
+            on_event("verified", iteration=iteration, passed=report.visible_pass, stage=report.failed_stage)
             if report.visible_pass:
                 outcome = "fixed"
                 solved = True
