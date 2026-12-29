@@ -88,3 +88,30 @@ def test_candidates_fit_schema_limit(candidates_limit):
     ]}
     triage = triage_from_text("", report)
     assert len(triage.class_candidates) <= candidates_limit
+
+def test_silent_fault_in_raw_points_to_its_consumer():
+    report = {
+        "visible_pass": False,
+        "failed_stage": "tests",
+        "anomalies": [
+            {"table": "raw_items", "column": "order_id", "metric": "null_share",
+             "baseline": 0.0, "current": 0.004},
+            {"table": "stg_items", "column": "order_id", "metric": "null_share",
+             "baseline": 0.0, "current": 0.004},
+        ],
+    }
+    triage = triage_from_text("", report)
+    assert triage.step == "stg_items"
+    assert triage.file == "pipeline/stg_items.py"
+
+
+def test_silent_fault_only_in_raw_points_to_consumer_step():
+    report = {
+        "failed_stage": "tests",
+        "anomalies": [
+            {"table": "raw_items", "column": "price", "metric": "null_share",
+             "baseline": 0.0, "current": 0.004},
+        ],
+    }
+    triage = triage_from_text("", report)
+    assert triage.step == "stg_items"

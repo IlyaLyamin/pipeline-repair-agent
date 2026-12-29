@@ -93,9 +93,11 @@ def test_context_tokens_splits_prompt_by_parts(tmp_path):
         incident_id="inc_01", iteration=1, stage="diagnose", parts=PARTS,
     )
     context = read_log(tmp_path)[0]["context_tokens"]
-    assert set(context) == {"rules", "log", "code"}
+    # Все части на месте, как у эталона A: metrics.py берёт их по ключу без проверки.
+    assert set(context) == {"rules", "log", "report", "schema", "code", "memory"}
     assert sum(context.values()) == 1200  # prompt_tokens из FAKE_STATS
     assert context["code"] > context["log"] > context["rules"]
+    assert context["memory"] == 0
 
 
 def test_context_tokens_absent_without_parts(tmp_path):

@@ -21,6 +21,16 @@ TABLE_STEP = {
     "mart_daily_category_revenue": "mart_daily_category_revenue",
 }
 
+# Сырые таблицы грязные уже на входе, править load_sources нельзя: поломку ищут
+# в шаге, который такую таблицу читает. Иначе модель видит только загрузку и сдаётся.
+RAW_TABLES = ("raw_orders", "raw_items", "raw_products", "raw_categories")
+RAW_CONSUMER = {
+    "raw_orders": "stg_orders",
+    "raw_items": "stg_items",
+    "raw_products": "mart_daily_category_revenue",
+    "raw_categories": "mart_daily_category_revenue",
+}
+
 # Что искать в тексте ошибки -> класс поломки. Порядок = приоритет.
 SIGNS = (
     ("unrecoverable", ("no such file", "cannot open file", "filenotfound", "no files found")),
@@ -90,7 +100,10 @@ def triage_from_text(log: str, report: dict | None = None) -> Triage:
     if exception_type is None:
         # Тихая поломка: пайплайн отработал, ошибки нет. Маркер, чтобы Triage не падал.
         exception_type = "SilentAnomaly"
-        table = next((anomaly.get("table") for anomaly in anomalies if anomaly.get("table")), None)
+        tables = [anomaly.get("table") for anomaly in anomalies if anomaly.get("table")]
+        table = next((name for name in tables if name not in RAW_TABLES), None)
+        if table is None:
+            table = next((RAW_CONSUMER[name] for name in tables if name in RAW_CONSUMER), None)
         step = step or TABLE_STEP.get(table)
         file = file or (f"pipeline/{step}.py" if step else None)
 
