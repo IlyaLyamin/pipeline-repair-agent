@@ -62,6 +62,7 @@ def solve(
     dialog: list[str] = []
 
     for diagnosis_number in range(1, MAX_DIAGNOSES + 1):
+        on_event("ask", iteration=len(attempts) + 1, stage="diagnose")
         diagnosis, note, messages = diagnose(
             context,
             llm,
@@ -70,7 +71,13 @@ def solve(
             avoid=tuple(rejected),
         )
         dialog.append(_section(f"диагноз {diagnosis_number}", messages[0]["content"], note))
-        on_event("diagnosis", iteration=diagnosis_number, answer=diagnosis.model_dump() if diagnosis else None)
+        on_event(
+            "diagnosis",
+            iteration=diagnosis_number,
+            reason=diagnosis.root_cause if diagnosis else "Причину определить не удалось",
+            category=diagnosis.category if diagnosis else None,
+            can_fix=bool(diagnosis) and diagnosis.category != "unrecoverable",
+        )
         if diagnosis is None:
             outcome = "escalated"
             break
@@ -90,6 +97,7 @@ def solve(
             if len(attempts) - start >= REDIAGNOSE_AFTER and diagnosis_number < MAX_DIAGNOSES:
                 break
             iteration = len(attempts) + 1
+            on_event("ask", iteration=iteration, stage="fix")
             patch, messages, meta = propose(
                 diagnosis, context, attempts, llm, iteration, files
             )
@@ -101,10 +109,18 @@ def solve(
                 )
                 continue
             last_patch = patch
-            on_event("answer", iteration=iteration, **patch.model_dump())
-            if find_repeat(attempts, patch):
+            on_event(
+                "answer",
+                iteration=iteration,
+                reason=patch.rationale or diagnosis.root_cause,
+                category=category,
+                can_fix=True,
+                edits=[edit.model_dump() for edit in patch.edits],
+            )
+            earlier = find_repeat(attempts, patch)
+            if earlier:
                 repeats += 1
-                on_event("repeat", iteration=iteration, patch=patch.model_dump())
+                on_event("repeat", iteration=iteration, repeat_of=earlier)
                 attempts.append(
                     Attempt(patch=patch, failed_stage="repeat", error="такой патч уже был")
                 )
@@ -120,13 +136,16 @@ def solve(
                 Attempt(
                     patch=patch,
                     failed_stage=report.failed_stage,
-                    error=report.error_excerpt,
+                    # Нарушения правил тоже показываем модели, иначе она повторит ту же правку.
+                    error="\n".join([*report.policy_violations, report.error_excerpt]).strip(),
                     anomalies=[anomaly.model_dump() for anomaly in report.anomalies],
                     stage_ms=dict(report.stage_ms),
                 )
             )
             dialog.append(f"Итог проверки: {report.failed_stage or 'проверки прошли'}.")
-            on_event("verified", iteration=iteration, passed=report.visible_pass, stage=report.failed_stage)
+            on_event(
+                "verified", iteration=iteration, report=report.model_dump(), stage_ms=report.stage_ms
+            )
             if report.visible_pass:
                 outcome = "fixed"
                 solved = True

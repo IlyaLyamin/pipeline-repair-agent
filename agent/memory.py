@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 
 from agent.schemas import Patch
 
-MAX_ATTEMPTS = 3
+MAX_ATTEMPTS = 5
 
 
 @dataclass
@@ -27,12 +27,12 @@ def signature(patch: Patch) -> list[tuple[str, str, str]]:
     return [(edit.file, edit.search, edit.replace) for edit in patch.edits]
 
 
-def find_repeat(attempts: list[Attempt], patch: Patch) -> bool:
-    """Точно такой же патч уже предлагали? Тогда verify() не зовём, попытка сгорает."""
-    return any(
-        attempt.patch is not None and signature(attempt.patch) == signature(patch)
-        for attempt in attempts
-    )
+def find_repeat(attempts: list[Attempt], patch: Patch) -> int | None:
+    """Номер попытки с точно таким же патчем. Тогда verify() не зовём, попытка сгорает."""
+    for number, attempt in enumerate(attempts, 1):
+        if attempt.patch is not None and signature(attempt.patch) == signature(patch):
+            return number
+    return None
 
 
 def memory_files(attempts: list[Attempt]) -> list[str]:

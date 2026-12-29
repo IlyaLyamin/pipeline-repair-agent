@@ -34,6 +34,23 @@ PATCH_SCHEMA = (
     '"replace": "новый фрагмент"}], "rationale": "почему так"}'
 )
 
+# Что в промптах меняется для пайплайна из приложения. Для учебного они прежние, чтобы
+# эксперименты можно было сравнивать. Правило про unrecoverable то же, что в agent/simple.py.
+PROJECT_RULES = {
+    "Файл pipeline/load_sources.py менять нельзя: через него читаются исходные файлы.": (
+        "Менять можно только файлы, код которых дан ниже."
+    ),
+    "- unrecoverable: поломка не в коде, починить правкой шага нельзя.": (
+        "- unrecoverable: нужные данные потеряны, и никакая правка кода их не вернёт, например\n"
+        "  колонка пропала и замены ей нет. Придумывать значения нельзя.\n"
+        "Исходные файлы менять нельзя. Если они изменились, но данные в них есть (новое имя\n"
+        "колонки, другой формат, повторы строк), это не unrecoverable: код можно под них исправить."
+    ),
+    "Если поломка не в коде или назвать файл и строки нельзя, поставь recoverable=false,": (
+        "Если данные потеряны, поставь recoverable=false и category=unrecoverable,"
+    ),
+}
+
 
 @dataclass
 class Context:
@@ -51,6 +68,16 @@ class Context:
 def read_prompt(name: str) -> str:
     """Текст промпта из agent/prompts: правила одинаковые для всех поломок."""
     return (PROMPTS / f"{name}.md").read_text(encoding="utf-8").strip()
+
+
+def for_project(text: str, context: Context) -> str:
+    """Для пайплайна из приложения: в примерах его файлы, а не файлы учебного пайплайна."""
+    names = allowed_files(context)
+    if not names:
+        return text
+    for old, new in PROJECT_RULES.items():
+        text = text.replace(old, new)
+    return text.replace("pipeline/stg_items.py", names[0])
 
 
 def tail(text: str, limit: int) -> str:
@@ -76,7 +103,12 @@ def read_code(incident: Path, project: Project | None = None) -> dict[str, str]:
     """
     broken = Path(incident) / "broken"
     if project:
-        names = [name for name in project.settings.editable if (broken / name).is_file()]
+        settings = project.settings
+        # Отдельные скрипты друг от друга не зависят: соседние задачи модели только мешают.
+        others = set(settings.files) - set(project.files) if settings.mode == "separate" else set()
+        names = [
+            name for name in settings.editable if name not in others and (broken / name).is_file()
+        ]
     else:
         folder = broken / "pipeline"
         if not folder.is_dir():
@@ -129,8 +161,10 @@ def describe_changes(context: Context) -> str:
     if not changes:
         return ""
     lines = [
-        f"{item['table']}: пропали {', '.join(item['missing']) or 'нет'}, "
-        f"появились {', '.join(item['added']) or 'нет'}"
+        f"{item['table']}: "
+        + (f"пропали колонки {', '.join(item['missing'])}" if item["missing"] else "ничего не пропало")
+        + "; "
+        + (f"появились колонки {', '.join(item['added'])}" if item["added"] else "новых колонок нет")
         for item in changes
     ]
     return "Изменения колонок в источнике:\n" + "\n".join(lines)
@@ -208,13 +242,13 @@ def diagnose_messages(context: Context) -> tuple[list[dict], dict[str, str]]:
     """Промпт диагноста: правила, триаж, лог, отчёт, код и формат ответа."""
     files = focus_files(context)
     sections = [
-        ("rules", read_prompt("diagnose")),
+        ("rules", for_project(read_prompt("diagnose"), context)),
         ("log", "Что известно без модели:\n" + describe_triage(context)),
         ("log", "Лог падения:\n" + context.log if context.log else ""),
         ("report", "Отчёт проверки:\n" + describe_report(context.report)),
         ("report", describe_changes(context)),
         ("code", "Порядок шагов:\n" + describe_pipeline(context, files) + "\n\nКод пайплайна:\n" + code_text(context, files)),
-        ("schema", "Формат ответа:\n" + DIAGNOSIS_SCHEMA),
+        ("schema", "Формат ответа:\n" + for_project(DIAGNOSIS_SCHEMA, context)),
     ]
     return assemble(_merge_same_keys(sections))
 
@@ -222,14 +256,14 @@ def diagnose_messages(context: Context) -> tuple[list[dict], dict[str, str]]:
 def fix_messages(diagnosis, context: Context, memory: str, files: list[str]) -> tuple[list[dict], dict[str, str]]:
     """Промпт фиксера: правила, диагноз, отчёт, код, память и формат ответа."""
     sections = [
-        ("rules", read_prompt("fix")),
+        ("rules", for_project(read_prompt("fix"), context)),
         ("log", "Диагноз:\n" + json.dumps(diagnosis.model_dump(), ensure_ascii=False)),
         ("log", "Лог падения:\n" + context.log if context.log else ""),
         ("report", "Отчёт проверки:\n" + describe_report(context.report)),
         ("report", describe_changes(context)),
         ("code", "Порядок шагов:\n" + describe_pipeline(context, files) + "\n\nКод пайплайна:\n" + code_text(context, files)),
         ("memory", memory),
-        ("schema", "Формат ответа:\n" + PATCH_SCHEMA),
+        ("schema", "Формат ответа:\n" + for_project(PATCH_SCHEMA, context)),
     ]
     return assemble(_merge_same_keys(sections))
 

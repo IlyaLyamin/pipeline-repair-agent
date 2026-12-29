@@ -1,0 +1,7 @@
+{
+  "model": "qwen2.5-coder:3b",
+  "num_ctx": 8192,
+  "model_bytes": 2314563747,
+  "model_vram_bytes": 2314563747,
+  "gpu": "NVIDIA GeForce RTX 3050 Laptop GPU, 2305 MiB, 4096 MiB"
+}

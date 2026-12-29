@@ -19,7 +19,7 @@
 | `agent/llm.py` | Ollama + `llm_calls.jsonl` по `docs/METRICS_LOG.md` |
 | `agent/run.py` | запуск руками, без `run_eval.py` |
 | `agent/demo.py` | полный цикл без Ollama и без CSV |
-| `agent/tests/` | 104 теста, 0,5 с, без модели и данных |
+| `agent/tests/` | 119 тестов, около 1 с, без модели и данных |
 
 `agent/schemas.py` не менялся: блок `Anomaly`/`VerifierReport` дословно.
 Базовая линия A0 — `agent/simple.py` в `main`.
@@ -35,10 +35,17 @@ python experiments/run_eval.py --agent agent.simple      --model qwen2.5-coder:3
 `OLLAMA_NUM_CTX`). `run_eval.py` прогревает модель сам. Кэш ответов выключен
 по умолчанию, поэтому замеры честные: `from_cache=false`, времена заполнены.
 
+## Агент в приложении
+
+`python -m app` запускает этого агента по умолчанию. Для пайплайна из приложения в папке
+инцидента есть `project.json`: из него берутся файлы и порядок шагов, а в промптах вместо
+путей учебного пайплайна стоят файлы пользователя (`for_project` в `agent/context.py`).
+События для экрана описаны в `app/README.md`.
+
 ## Как проверить за минуту, без данных и без модели
 
 ```bash
-python -m pytest agent/tests -q      # 104 passed
+python -m pytest agent/tests -q      # 119 passed
 python -m ruff check agent/          # All checks passed
 python -m agent.demo                 # outcome fixed, iterations 2
 ```

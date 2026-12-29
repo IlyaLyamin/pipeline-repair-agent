@@ -9,7 +9,7 @@ con.execute("""
         CAST(order_id AS INTEGER) AS order_id,
         CAST(product_id AS INTEGER) AS product_id,
         CAST(quantity AS INTEGER) AS quantity,
-        CAST(price AS DECIMAL(10, 2)) AS price, 
+        CAST(price AS DECIMAL(10, 2)) AS price,
         CAST(ordered_at AS TIMESTAMP) AS ordered_at
     FROM read_csv('data/orders.csv', header = true, all_varchar = true)
 """)

@@ -163,3 +163,25 @@ def test_long_rationale_is_trimmed_not_rejected(tmp_path):
     assert patch is not None and len(chat.calls) == 1
     assert len(patch.rationale) == 300
     assert meta["valid_json"] is True
+
+
+def test_looped_answer_is_bad_answer_not_crash(monkeypatch):
+    import sys
+    import types
+
+    from agent import llm
+
+    class ResponseError(Exception):
+        pass
+
+    def chat(self, **kwargs):
+        yield {"message": {"content": '{"a": "x x x'}}
+        raise ResponseError("prediction aborted, token repeat limit reached")
+
+    client = type("Client", (), {"__init__": lambda self, timeout: None, "chat": chat})
+    fake = types.SimpleNamespace(Client=client, ResponseError=ResponseError)
+    monkeypatch.setitem(sys.modules, "ollama", fake)
+    monkeypatch.setattr(llm, "can_think", lambda model: False)
+    text, stats, ttft = llm.ollama_chat("m", [], 8192, 700)
+    assert text == '{"a": "x x x' and ttft is not None
+    assert stats["done_reason"] == "repeat"

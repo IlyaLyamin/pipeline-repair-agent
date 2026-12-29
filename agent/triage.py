@@ -54,12 +54,15 @@ STAGE_HINTS = {
 METRIC_HINTS = {"row_count": "join_fanout", "null_share": "nulls", "sum": "filter_time"}
 
 
-def _pipeline_location(log: str) -> tuple[str | None, int | None]:
-    """Последний файл из pipeline/ в traceback и номер строки к нему."""
+def _pipeline_location(log: str, project: Project | None = None) -> tuple[str | None, int | None]:
+    """Последний файл пайплайна в traceback и номер строки к нему."""
     found = None
     for match in FILE_LINE.finditer(log):
         path = match.group("file").replace("\\", "/")
-        if "pipeline/" in path:
+        if project:
+            if path in project.settings.editable:
+                found = (path, int(match.group("line")))
+        elif "pipeline/" in path:
             found = ("pipeline/" + path.split("pipeline/", 1)[1], int(match.group("line")))
     return found if found else (None, None)
 
@@ -111,7 +114,7 @@ def triage_from_text(
         if any(sign in haystack for sign in signs):
             _add(candidates, [name])
 
-    file, line = _pipeline_location(log)
+    file, line = _pipeline_location(log, project)
     step = _step_from_file(file)
 
     anomalies = report.get("anomalies") or []

@@ -18,7 +18,7 @@ from agent.hardware import warm_up
 
 def main() -> None:
     folder, model = Path(sys.argv[1]), sys.argv[2]
-    agent = importlib.import_module(os.environ.get("PIPELINE_AGENT", "agent.simple"))
+    agent = importlib.import_module(os.environ.get("PIPELINE_AGENT", "agent.orchestrator"))
     logs = folder / "logs"
     logs.mkdir(parents=True, exist_ok=True)
     events = folder / "events.jsonl"
