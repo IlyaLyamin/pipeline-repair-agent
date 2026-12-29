@@ -9,26 +9,26 @@
 
 | Файл | Роль |
 |---|---|
-| `agent/triage.py` | `run.log` + `report.json` → `Triage` (шаг, тип ошибки, строка, классы) |
-| `agent/context.py` | пакет для модели: лог, отчёт, код шага, порядок шагов, память |
-| `agent/prompts/diagnose.md`, `fix.md` | правила промптов, примеры на SQL |
-| `agent/diagnostician.py` | `Diagnosis` + grounding: файл и строки существуют, `load_sources.py` отклоняется |
-| `agent/fixer.py` | `Patch` с диагнозом и памятью прошлых попыток |
-| `agent/orchestrator.py` | цикл: до 5 попыток, до 2 диагнозов, повторы, эскалация |
-| `agent/memory.py` | память попыток и поиск повторов |
-| `agent/llm.py` | Ollama + `llm_calls.jsonl` по `docs/METRICS_LOG.md` |
-| `agent/run.py` | запуск руками, без `run_eval.py` |
-| `agent/demo.py` | полный цикл без Ollama и без CSV |
-| `agent/tests/` | 119 тестов, около 1 с, без модели и данных |
+| `pipeline_repair/agent/triage.py` | `run.log` + `report.json` → `Triage` (шаг, тип ошибки, строка, классы) |
+| `pipeline_repair/agent/context.py` | пакет для модели: лог, отчёт, код шага, порядок шагов, память |
+| `pipeline_repair/agent/prompts/diagnose.md`, `fix.md` | правила промптов, примеры на SQL |
+| `pipeline_repair/agent/diagnostician.py` | `Diagnosis` + grounding: файл и строки существуют, `load_sources.py` отклоняется |
+| `pipeline_repair/agent/fixer.py` | `Patch` с диагнозом и памятью прошлых попыток |
+| `pipeline_repair/agent/orchestrator.py` | цикл: до 5 попыток, до 2 диагнозов, повторы, эскалация |
+| `pipeline_repair/agent/memory.py` | память попыток и поиск повторов |
+| `pipeline_repair/agent/llm.py` | Ollama + `llm_calls.jsonl` по `docs/METRICS_LOG.md` |
+| `scripts/run_agent.py` | запуск руками, без `run_eval.py` |
+| `scripts/agent_demo.py` | полный цикл без Ollama и без CSV |
+| `tests/agent/` | 119 тестов, около 1 с, без модели и данных |
 
-`agent/schemas.py` не менялся: блок `Anomaly`/`VerifierReport` дословно.
-Базовая линия A0 — `agent/simple.py` в `main`.
+`pipeline_repair/agent/schemas.py` не менялся: блок `Anomaly`/`VerifierReport` дословно.
+Базовая линия A0 — `pipeline_repair/agent/simple.py` в `main`.
 
 ## Подключение к прогону
 
 ```bash
-python experiments/run_eval.py --agent agent.orchestrator --model qwen2.5-coder:3b --run-id trial_3b
-python experiments/run_eval.py --agent agent.simple      --model qwen2.5-coder:3b --run-id base_3b
+python experiments/run_eval.py --agent pipeline_repair.agent.orchestrator --model qwen2.5-coder:3b --run-id trial_3b
+python experiments/run_eval.py --agent pipeline_repair.agent.simple      --model qwen2.5-coder:3b --run-id base_3b
 ```
 
 В модуле есть `solve(incident, run_dir, model)` и `NUM_CTX` (`8192`, меняется
@@ -37,20 +37,20 @@ python experiments/run_eval.py --agent agent.simple      --model qwen2.5-coder:3
 
 ## Агент в приложении
 
-`python -m app` запускает этого агента по умолчанию. Для пайплайна из приложения в папке
+`python -m pipeline_repair` запускает этого агента по умолчанию. Для пайплайна из приложения в папке
 инцидента есть `project.json`: из него берутся файлы и порядок шагов, а в промптах вместо
-путей учебного пайплайна стоят файлы пользователя (`for_project` в `agent/context.py`).
-События для экрана описаны в `app/README.md`.
+путей учебного пайплайна стоят файлы пользователя (`for_project` в `pipeline_repair/agent/context.py`).
+События для экрана описаны в `docs/APP.md`.
 
 ## Как проверить за минуту, без данных и без модели
 
 ```bash
-python -m pytest agent/tests -q      # 119 passed
-python -m ruff check agent/          # All checks passed
-python -m agent.demo                 # outcome fixed, iterations 2
+python -m pytest tests/agent -q      # 119 passed
+python -m ruff check pipeline_repair/agent/          # All checks passed
+python scripts/agent_demo.py                 # outcome fixed, iterations 2
 ```
 
-`agent/demo.py` строит синтетическую поломку в `runs/demo`, отвечает заготовленными
+`scripts/agent_demo.py` строит синтетическую поломку в `runs/demo`, отвечает заготовленными
 JSON вместо модели и проверяет патч по-настоящему: правила путей, применение правок,
 наличие новой колонки. Первый патч в демо специально неправильный, поэтому видно,
 как работает память: `failed_stages` = `["apply", null]`.
@@ -60,8 +60,8 @@ JSON вместо модели и проверяет патч по-настоя�
 ```bash
 python -m pytest                                   # 14 тестов пайплайна, нужны CSV в data/raw
 python chaos/generate.py                           # собрать 8 dev-поломок
-python -m agent.run --incidents inc_01 --run-id manual_3b --model qwen2.5-coder:3b
-python experiments/run_eval.py --agent agent.orchestrator --model qwen2.5-coder:3b --run-id trial_3b
+python scripts/run_agent.py --incidents inc_01 --run-id manual_3b --model qwen2.5-coder:3b
+python experiments/run_eval.py --agent pipeline_repair.agent.orchestrator --model qwen2.5-coder:3b --run-id trial_3b
 python experiments/metrics.py trial_3b --out runs/report_3b
 ```
 
@@ -80,14 +80,14 @@ python experiments/metrics.py trial_3b --out runs/report_3b
 - `verify_ms` замеряет агент вокруг `verify()`, `stage_ms` пишет верификатор.
 - `patch` заполняется всегда, когда он был: по нему считаются скрытые хеши.
 - рассуждения отключаются так же, как у A0: `think=False` моделям с возможностью
-  `thinking` (проверка `can_think` в `agent/llm.py`), иначе `None`. Условие
+  `thinking` (проверка `can_think` в `pipeline_repair/agent/llm.py`), иначе `None`. Условие
   одинаковое для обоих агентов, иначе их нельзя сравнивать.
 
 ## Что агент намеренно не видит
 
 `baseline/stats.json`, `oracle/`, `chaos/catalog.yaml`, строки CSV. Код шагов читается
 только из `chaos/incidents/<id>/broken/`, менять разрешено только `pipeline/*.py`,
-`load_sources.py` закрыт и в промпте, и в `sandbox/policy.py`.
+`load_sources.py` закрыт и в промпте, и в `pipeline_repair/sandbox/policy.py`.
 
 ## Известные ограничения
 

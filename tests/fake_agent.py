@@ -2,8 +2,8 @@
 
 import json
 
-from agent.schemas import CodePatch
-from sandbox.verifier import verify
+from pipeline_repair.agent.schemas import CodePatch
+from pipeline_repair.sandbox.verifier import verify
 
 NUM_CTX = 8192
 

@@ -21,11 +21,12 @@ sys.path.insert(0, str(ROOT))
 
 import yaml
 
-from agent.schemas import Edit, Patch
-from chaos.operators import change_code, change_data
+from chaos.checks import RAW, run_checks
+from chaos.operators import change_data
 from oracle.check import matches_reference
-from profiler.stats import RESULT_TABLES
-from sandbox.runner import RAW, run_checks
+from pipeline_repair.agent.schemas import Edit, Patch
+from pipeline_repair.profiler.stats import RESULT_TABLES
+from pipeline_repair.sandbox.edits import change_code
 
 
 def load_catalog() -> list[dict]:

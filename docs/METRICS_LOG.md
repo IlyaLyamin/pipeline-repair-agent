@@ -29,7 +29,7 @@
 | `prompt_tokens` | токены на входе | `prompt_eval_count` |
 | `output_tokens` | токены на выходе | `eval_count` |
 | `done_reason` | `stop`, `length` (ответ обрезан по лимиту) или `repeat` (модель зациклилась, Ollama оборвала ответ) | `done_reason` |
-| `context_tokens` | из чего состоит вход, см. ниже | `split_tokens` в `agent/simple.py` |
+| `context_tokens` | из чего состоит вход, см. ниже | `split_tokens` в `pipeline_repair/agent/simple.py` |
 | `valid_json` | ответ прошёл проверку схемой | Pydantic |
 | `from_cache` | ответ взят из нашего кэша, модель не вызывалась | `llm.py` |
 | `error` | текст ошибки или таймаута, иначе `null` | `llm.py` |
@@ -69,7 +69,7 @@
 - **Память.** В каждый запрос после первого кладём все прошлые правки по этой поломке и их результат: этап, на котором патч упал, отклонения и две главные строки ошибки. Полный текст ошибки только у последней попытки. Между поломками память не переносим.
 - **Повтор патча не проверяем.** Если правки точно такие же, как в прошлой попытке, `verify()` не вызываем, а модели сообщаем, что это повтор. Попытка при этом потрачена, `repeats` растёт на 1. В `failed_stages` и `stage_ms` повтор не пишем: там только настоящие вызовы `verify()`.
 
-Рабочий пример: `Attempt`, `find_repeat` и `describe_attempts` в `agent/simple.py`.
+Рабочий пример: `Attempt`, `find_repeat` и `describe_attempts` в `pipeline_repair/agent/simple.py`.
 
 ## Из чего состоит вход: context_tokens
 
@@ -143,7 +143,7 @@ def timed_chat(model: str, messages: list[dict], num_ctx: int, **kwargs) -> tupl
 ## Что важно не испортить
 
 - **`num_ctx` задаём всегда явно.** Иначе Ollama возьмёт своё значение, а лишний текст может обрезать без ошибки. Если `prompt_tokens + output_tokens` близко к `num_ctx`, часть входа могла потеряться.
-- **Рассуждения отключаем** (`think=False`) у моделей, которые их умеют, например qwen4 и flint-1.1. Рассуждения тоже тратят `num_predict`: при лимите 800 токенов ответ может не поместиться. Условие одинаковое для обоих агентов, иначе их нельзя сравнивать. Моделям без рассуждений (qwen2.5-coder) передаём `None`. Рабочий пример: `can_think` в `agent/simple.py`.
+- **Рассуждения отключаем** (`think=False`) у моделей, которые их умеют, например qwen4 и flint-1.1. Рассуждения тоже тратят `num_predict`: при лимите 800 токенов ответ может не поместиться. Условие одинаковое для обоих агентов, иначе их нельзя сравнивать. Моделям без рассуждений (qwen2.5-coder) передаём `None`. Рабочий пример: `can_think` в `pipeline_repair/agent/simple.py`.
 - **Перед прогоном один раз прогреваем модель** любым запросом и в лог его не пишем. Первый вызов 7B на ноутбуке A занял 97 секунд вместо 8.
 - **Прогон для измерений делаем без нашего кэша ответов.** Если ответ всё же взят из кэша, `from_cache=true`, а поля времени и токенов `null`.
 - **Неудачные запросы тоже пишем**: невалидный JSON, таймаут, ошибку. Иначе цифры будут лучше, чем на самом деле.
@@ -164,7 +164,7 @@ def timed_chat(model: str, messages: list[dict], num_ctx: int, **kwargs) -> tupl
 - `solve(incident: Path, run_dir: Path, model: str) -> None`: чинит одну поломку из папки `incident` и дописывает строки в `run_dir/llm_calls.jsonl` и `run_dir/incidents.jsonl`;
 - `NUM_CTX`: размер контекста, с ним скрипт прогревает модель.
 
-Рабочий пример: `agent/simple.py`. Запуск своего агента: `python experiments/run_eval.py --agent agent.<модуль> --model qwen2.5-coder:7b --run-id <имя>`.
+Рабочий пример: `pipeline_repair/agent/simple.py`. Запуск своего агента: `python experiments/run_eval.py --agent pipeline_repair.agent.<модуль> --model qwen2.5-coder:7b --run-id <имя>`.
 
 | Параметр | Что делает |
 |---|---|
